@@ -1,0 +1,11 @@
+run_id,run_timestamp,check_id,check_name,severity,status,failed_row_count,details
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ01,Null Check on Critical Columns,CRITICAL,FAIL,30,Null/blank values in required fields (failed=30)
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ02,Duplicate Positions (position_id + as_of_date),CRITICAL,FAIL,100,Total rows participating in duplicate keys (failed=100)
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ03,Negative Monetary Values,CRITICAL,FAIL,40,"Rows with notional, market_value, or exposure < 0 (failed=40)"
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ04,Orphan Dimension Keys,CRITICAL,FAIL,20,Rows missing product_id or counterparty_id in dimensions (failed=20)
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ05,Missing Business Days,WARNING,FAIL,2,Weekday gaps inside staging date range (failed=2)
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ06,Stale or Future Dates,WARNING,PASS,0,"Dates outside [ref_date - lookback_days, ref_date] (failed=0)"
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ07,Exposure Outliers (>3 StdDev or >50% DoD Jump),WARNING,FAIL,32,Statistical or day-over-day jump anomalies (failed=32)
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ08,Invalid Currency or Status Codes,CRITICAL,FAIL,12,Unsupported ISO currency or lifecycle status (failed=12)
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ09,Daily Completeness vs Trailing 5-Day Average,WARNING,PASS,0,Dates with >20% volume drop vs trailing 5-day avg (failed=0)
+RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,DQ10,Staging vs Fact Exposure Reconciliation,CRITICAL,FAIL,1,"stg_exposure=21113469729.32, fact_exposure=21089996341.82, variance=23473387.5, quarantined_rows=152"
