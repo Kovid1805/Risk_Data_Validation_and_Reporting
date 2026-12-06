@@ -1,6 +1,6 @@
 # Risk Data Validation and Reporting
 
-**Live GitHub Pages Demo (Static Browser Mode)**: https://kovid1805.github.io/Project-2/
+**Live GitHub Pages Demo (Static Browser Mode)**: https://kovid1805.github.io/Risk_Data_Validation_and_Reporting/
 
 A **SQL-first** financial risk operations QA, governance, and reporting platform. All validation checks (`DQ01`–`DQ11`), FX base-currency conversion, quarantine routing, reconciliation bridge math, exception tracking, and analytical reporting live in `sql/*.sql`, orchestrated by a thin Python pipeline runner (`run_pipeline.py`), APScheduler automation (`scheduler.py`), and a Carbon-Teal dark FastAPI dashboard (`app.py`).
 
