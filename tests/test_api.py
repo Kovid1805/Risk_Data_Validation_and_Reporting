@@ -103,3 +103,28 @@ def test_demo_mode_gating_and_export_download(demo_client: TestClient, prod_clie
     bridge = demo_client.get("/api/export/reconciliation_bridge.csv")
     assert bridge.status_code == 200
     assert "UNEXPLAINED_VARIANCE" in bridge.text
+
+
+def test_async_demo_generation_and_concurrent_polling(demo_client: TestClient):
+    import time
+
+    trigger = demo_client.post(
+        "/api/pipeline/run",
+        json={"rows": 5000, "threshold": 10.0, "clean_data": True, "generate_demo": True, "async_job": True},
+    )
+    assert trigger.status_code == 202
+    job_id = trigger.json()["job_id"]
+
+    status = None
+    for _ in range(60):
+        poll = demo_client.get(f"/api/jobs/{job_id}")
+        assert poll.status_code == 200
+        status = poll.json()["job"]["status"]
+        if status in {"SUCCEEDED", "FAILED"}:
+            break
+        time.sleep(0.25)
+
+    assert status == "SUCCEEDED"
+    dash = demo_client.get("/api/dashboard")
+    assert dash.status_code == 200
+    assert dash.json()["kpis"]["overall_dq_status"] == "PASS"

@@ -84,10 +84,18 @@ function tagClass(status) {
   return "neutral";
 }
 
-const STATIC_CACHE = {};
+const STATIC_SCENARIOS = {};
+let staticScenario = "dirty";
+let STATIC_CACHE = {};
 
-async function loadStaticBundles() {
-  if (STATIC_CACHE.ready) return;
+async function loadStaticBundles(scenario = staticScenario) {
+  const key = scenario === "clean" ? "clean" : "dirty";
+  staticScenario = key;
+  if (STATIC_SCENARIOS[key]) {
+    STATIC_CACHE = STATIC_SCENARIOS[key];
+    return;
+  }
+  const baseDir = key === "clean" ? "static/demo_data_clean" : "static/demo_data";
   const names = [
     "metadata",
     "dashboard",
@@ -99,11 +107,22 @@ async function loadStaticBundles() {
   ];
   const entries = await Promise.all(
     names.map(async (n) => {
-      const r = await fetch(`static/demo_data/${n}.json`);
+      const r = await fetch(`${baseDir}/${n}.json`);
+      if (!r.ok) {
+        throw new Error(`Failed to load static bundle ${baseDir}/${n}.json`);
+      }
       return [n, await r.json()];
     })
   );
-  Object.assign(STATIC_CACHE, Object.fromEntries(entries), { ready: true });
+  const bundle = Object.fromEntries(entries);
+  bundle.ready = true;
+  STATIC_SCENARIOS[key] = bundle;
+  STATIC_CACHE = bundle;
+  document.querySelectorAll('#export-dropdown a[href*="/exports/"]').forEach((a) => {
+    const href = a.getAttribute("href") || "";
+    const file = href.split("/").pop();
+    a.setAttribute("href", `${baseDir}/exports/${file}`);
+  });
 }
 
 function buildStaticDashboard(urlStr) {
@@ -291,6 +310,9 @@ async function fetchStaticJSON(url) {
   if (url.startsWith("/api/exceptions/")) {
     return { history: [] };
   }
+  if (url === "/api/pipeline/run") {
+    return { status: "SUCCEEDED", static_mode: true };
+  }
   throw new Error(`Action unavailable in Static GitHub Pages mode (${url})`);
 }
 
@@ -304,12 +326,28 @@ async function fetchJSON(url, options = {}) {
     throw new Error("Authentication required");
   }
   if (!resp.ok) {
-    throw new Error((await resp.text()) || `HTTP ${resp.status}`);
+    let msg = "";
+    try {
+      const text = await resp.text();
+      try {
+        const parsed = JSON.parse(text);
+        msg = parsed.detail || text;
+      } catch {
+        msg = text;
+      }
+    } catch {
+      msg = "";
+    }
+    throw new Error(msg || `HTTP ${resp.status}`);
   }
   return resp.json();
 }
 
 function showLoginModal() {
+  ["run-modal", "upload-modal", "publish-modal"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.add("hidden");
+  });
   document.getElementById("login-modal").classList.remove("hidden");
 }
 
@@ -409,7 +447,11 @@ function renderAll() {
 
   const showDemoBanner = Boolean(d.demo_mode || d.is_synthetic_demo);
   document.getElementById("demo-mode-banner").classList.toggle("hidden", !showDemoBanner);
-  document.getElementById("btn-open-demo-modal").classList.toggle("hidden", !d.demo_mode);
+  const canRunDemo = Boolean(
+    d.demo_mode &&
+      (window.STATIC_PAGES_MODE || state.user?.role === "Analyst" || state.user?.role === "Admin")
+  );
+  document.getElementById("btn-open-demo-modal").classList.toggle("hidden", !canRunDemo);
 
   const pubStatus = d.publication?.publish_status || "DRAFT";
   const pubEl = document.getElementById("publish-pill");
@@ -1531,9 +1573,22 @@ function bindEvents() {
   });
 
   const modal = document.getElementById("run-modal");
-  const closeModal = () => modal.classList.add("hidden");
+  const runFeedback = document.getElementById("run-feedback");
+  const closeModal = () => {
+    modal.classList.add("hidden");
+    if (runFeedback) runFeedback.classList.add("hidden");
+  };
   document.getElementById("btn-open-demo-modal").addEventListener("click", () => {
     document.getElementById("modal-threshold").value = state.threshold;
+    if (runFeedback) {
+      if (window.STATIC_PAGES_MODE) {
+        runFeedback.textContent =
+          "Static GitHub Pages Mode: switches instantly between the pre-built 5,000-row QA Anomaly and Clean Synthetic snapshots.";
+        runFeedback.className = "upload-feedback";
+      } else {
+        runFeedback.classList.add("hidden");
+      }
+    }
     modal.classList.remove("hidden");
   });
   document.getElementById("btn-close-modal").addEventListener("click", closeModal);
@@ -1544,20 +1599,61 @@ function bindEvents() {
     const btn = document.getElementById("btn-submit-run");
     btn.disabled = true;
     btn.textContent = "Generating Demo Data...";
+    if (runFeedback) {
+      runFeedback.textContent = window.STATIC_PAGES_MODE
+        ? "Loading selected static scenario..."
+        : "Starting synthetic data generation & SQL pipeline...";
+      runFeedback.className = "upload-feedback";
+    }
     try {
       const scenario = document.getElementById("modal-scenario").value;
       const rows = Number(document.getElementById("modal-rows").value);
       const threshold = Number(document.getElementById("modal-threshold").value);
+
+      if (window.STATIC_PAGES_MODE) {
+        await loadStaticBundles(scenario === "clean" ? "clean" : "dirty");
+        state.threshold = threshold;
+        state.runId = null;
+        state.selectedDate = null;
+        closeModal();
+        await loadMetadata();
+        await refreshDashboard();
+        return;
+      }
+
       const jobRes = await fetchJSON("/api/pipeline/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rows, threshold, clean_data: scenario === "clean", generate_demo: true, async_job: true }),
       });
       if (jobRes.job_id) {
+        const startedAt = Date.now();
+        let pollErrors = 0;
         for (;;) {
-          await new Promise((r) => setTimeout(r, 400));
-          const poll = await fetchJSON(`/api/jobs/${encodeURIComponent(jobRes.job_id)}`);
-          if (poll.job.status === "SUCCEEDED" || poll.job.status === "FAILED") break;
+          if (Date.now() - startedAt > 600_000) {
+            throw new Error("Pipeline job timed out waiting for completion.");
+          }
+          await new Promise((r) => setTimeout(r, 600));
+          let poll;
+          try {
+            poll = await fetchJSON(`/api/jobs/${encodeURIComponent(jobRes.job_id)}`);
+            pollErrors = 0;
+          } catch (pollErr) {
+            if (pollErr.message === "Authentication required") throw pollErr;
+            pollErrors += 1;
+            if (pollErrors >= 8) throw pollErr;
+            continue;
+          }
+          const st = poll?.job?.status;
+          const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+          if (runFeedback) {
+            runFeedback.textContent = `Running SQL validation pipeline (${st || "RUNNING"}, ${elapsedSec}s)...`;
+            runFeedback.className = "upload-feedback";
+          }
+          if (st === "SUCCEEDED") break;
+          if (st === "FAILED") {
+            throw new Error(poll.job.error_message || "Pipeline job failed.");
+          }
         }
       }
       state.threshold = threshold;
@@ -1566,6 +1662,15 @@ function bindEvents() {
       closeModal();
       await loadMetadata();
       await refreshDashboard();
+    } catch (err) {
+      if (err.message === "Authentication required") {
+        closeModal();
+        return;
+      }
+      if (runFeedback) {
+        runFeedback.textContent = err.message || "Failed to generate demo data.";
+        runFeedback.className = "upload-feedback is-err";
+      }
     } finally {
       btn.disabled = false;
       btn.textContent = "Generate Demo Data";

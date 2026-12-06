@@ -997,6 +997,10 @@ body {
   padding: 20px;
 }
 
+#login-modal {
+  z-index: 120;
+}
+
 .modal-card {
   width: 100%;
   max-width: 450px;

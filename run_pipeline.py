@@ -212,10 +212,13 @@ def run_pipeline(
     report_queries = parse_named_sql(SQL_DIR / "04_reports.sql")
     views_sql = (SQL_DIR / "05_views.sql").read_text(encoding="utf-8")
 
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=60.0)
     try:
+        conn.execute("PRAGMA busy_timeout = 60000;")
         conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA journal_mode = WAL;")
+        cur_mode = str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+        if cur_mode != "wal":
+            conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = NORMAL;")
         conn.execute("PRAGMA temp_store = MEMORY;")
         conn.execute("PRAGMA cache_size = -65536;")

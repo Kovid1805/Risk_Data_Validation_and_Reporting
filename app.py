@@ -181,6 +181,7 @@ def create_app(
     rate_limiter = SlidingWindowRateLimiter(max_requests=rl_max, window_seconds=rl_win)
     pipeline_lock = threading.Lock()
     db_init_lock = threading.Lock()
+    db_bootstrapped_paths: set[str] = set()
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -192,35 +193,54 @@ def create_app(
 
     def get_conn() -> sqlite3.Connection:
         db_file = Path(app.state.db_path)
-        with db_init_lock:
-            if not db_file.exists():
-                if is_demo_enabled():
-                    run_pipeline(
-                        db_path=str(db_file),
-                        export_dir=app.state.export_dir,
-                        rows=100_000,
-                        clean_data=False,
-                    )
-                else:
-                    conn_init = sqlite3.connect(str(db_file))
-                    conn_init.execute("PRAGMA foreign_keys = ON;")
-                    conn_init.executescript((SQL_DIR / "01_schema.sql").read_text(encoding="utf-8"))
-                    ensure_migrations_applied(conn_init)
-                    conn_init.executescript((SQL_DIR / "05_views.sql").read_text(encoding="utf-8"))
-                    conn_init.commit()
-                    conn_init.close()
+        resolved = str(db_file.resolve())
+        if not db_file.exists() or resolved not in db_bootstrapped_paths:
+            with db_init_lock:
+                if not db_file.exists():
+                    db_bootstrapped_paths.discard(resolved)
+                    if is_demo_enabled():
+                        run_pipeline(
+                            db_path=str(db_file),
+                            export_dir=app.state.export_dir,
+                            rows=100_000,
+                            clean_data=False,
+                        )
+                    else:
+                        conn_init = sqlite3.connect(str(db_file), timeout=60.0)
+                        try:
+                            conn_init.execute("PRAGMA busy_timeout = 60000;")
+                            conn_init.execute("PRAGMA journal_mode = WAL;")
+                            conn_init.execute("PRAGMA foreign_keys = ON;")
+                            conn_init.executescript((SQL_DIR / "01_schema.sql").read_text(encoding="utf-8"))
+                            ensure_migrations_applied(conn_init)
+                            conn_init.executescript((SQL_DIR / "05_views.sql").read_text(encoding="utf-8"))
+                            conn_init.commit()
+                        finally:
+                            conn_init.close()
+                if resolved not in db_bootstrapped_paths:
+                    conn_boot = sqlite3.connect(str(db_file), timeout=60.0, check_same_thread=False)
+                    try:
+                        conn_boot.execute("PRAGMA busy_timeout = 60000;")
+                        mode = str(conn_boot.execute("PRAGMA journal_mode;").fetchone()[0]).lower()
+                        if mode != "wal":
+                            conn_boot.execute("PRAGMA journal_mode = WAL;")
+                        conn_boot.execute("PRAGMA foreign_keys = ON;")
+                        has_users = conn_boot.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users';"
+                        ).fetchone()
+                        if not has_users:
+                            conn_boot.executescript((SQL_DIR / "01_schema.sql").read_text(encoding="utf-8"))
+                        ensure_migrations_applied(conn_boot)
+                        seed_default_users(conn_boot)
+                        conn_boot.commit()
+                        db_bootstrapped_paths.add(resolved)
+                    finally:
+                        conn_boot.close()
 
-        conn = sqlite3.connect(str(db_file), check_same_thread=False)
+        conn = sqlite3.connect(str(db_file), timeout=60.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 60000;")
         conn.execute("PRAGMA foreign_keys = ON;")
-        # Ensure Phase 3 schema tables exist if upgrading an existing DB
-        has_users = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users';"
-        ).fetchone()
-        if not has_users:
-            conn.executescript((SQL_DIR / "01_schema.sql").read_text(encoding="utf-8"))
-        ensure_migrations_applied(conn)
-        seed_default_users(conn)
         return conn
 
     def _rows_to_dicts(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
@@ -1809,14 +1829,20 @@ def create_app(
         job_id: str,
         user: dict[str, Any] = Depends(require_role("Viewer")),
     ) -> dict[str, Any]:
-        conn = get_conn()
+        conn = None
         try:
+            conn = get_conn()
             row = conn.execute("SELECT * FROM pipeline_jobs WHERE job_id = ?;", (job_id,)).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail=f"Job {job_id} not found.")
             return {"job": dict(row)}
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc).lower():
+                return {"job": {"job_id": job_id, "status": "RUNNING"}}
+            raise
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
 
     @app.get("/api/export/{filename:path}")
     def download_export(

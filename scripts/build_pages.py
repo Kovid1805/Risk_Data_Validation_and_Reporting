@@ -20,16 +20,10 @@ from app import create_app  # noqa: E402
 from run_pipeline import run_pipeline  # noqa: E402
 
 
-def build_pages_site(output_dir: Path, sample_rows: int = 5_000) -> Path:
-    """Assemble static HTML/CSS/JS, JSON data snapshots, and report exports into `output_dir`."""
-    static_src = ROOT / "static"
-    static_dest = output_dir / "static"
-    demo_data_dest = static_dest / "demo_data"
+def _build_scenario_bundle(demo_data_dest: Path, sample_rows: int, clean_data: bool) -> None:
+    """Generate and snapshot one static scenario bundle (`dirty` or `clean`)."""
     exports_dest = demo_data_dest / "exports"
     templates_dest = demo_data_dest / "templates"
-
-    if output_dir.exists():
-        shutil.rmtree(output_dir)
     exports_dest.mkdir(parents=True, exist_ok=True)
     templates_dest.mkdir(parents=True, exist_ok=True)
 
@@ -43,7 +37,7 @@ def build_pages_site(output_dir: Path, sample_rows: int = 5_000) -> Path:
             db_path=str(db_file),
             export_dir=str(exp_dir),
             rows=sample_rows,
-            clean_data=False,
+            clean_data=clean_data,
             manifest_path=manifest_file,
         )
 
@@ -100,6 +94,18 @@ def build_pages_site(output_dir: Path, sample_rows: int = 5_000) -> Path:
     (demo_data_dest / "dq_drilldowns.json").write_text(json.dumps(dq_drilldowns), encoding="utf-8")
     (demo_data_dest / "product_trends.json").write_text(json.dumps(product_trends), encoding="utf-8")
     (demo_data_dest / "product_day_series.json").write_text(json.dumps(prod_day_rows), encoding="utf-8")
+
+
+def build_pages_site(output_dir: Path, sample_rows: int = 5_000) -> Path:
+    """Assemble static HTML/CSS/JS, JSON data snapshots, and report exports into `output_dir`."""
+    static_src = ROOT / "static"
+    static_dest = output_dir / "static"
+
+    if output_dir.exists():
+        shutil.rmtree(output_dir)
+
+    _build_scenario_bundle(static_dest / "demo_data", sample_rows=sample_rows, clean_data=False)
+    _build_scenario_bundle(static_dest / "demo_data_clean", sample_rows=sample_rows, clean_data=True)
 
     # Copy frontend assets with relative paths & static-mode bootstrap script
     shutil.copy2(static_src / "styles.css", static_dest / "styles.css")
