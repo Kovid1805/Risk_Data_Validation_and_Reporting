@@ -1,0 +1,90 @@
+[35m.env.example[m[36m:[m[32m6[m[36m:[mAUTH_[1;31mSECRET[m=replace-with-strong-random-32-byte-[1;31msecret[m
+[35m.env.example[m[36m:[m[32m7[m[36m:[mADMIN_[1;31mPASSWORD[m=replace-admin-[1;31mpassword[m
+[35m.env.example[m[36m:[m[32m8[m[36m:[mANALYST_[1;31mPASSWORD[m=replace-analyst-[1;31mpassword[m
+[35m.env.example[m[36m:[m[32m9[m[36m:[mVIEWER_[1;31mPASSWORD[m=replace-viewer-[1;31mpassword[m
+[35m.env.example[m[36m:[m[32m15[m[36m:[mDATABASE_URL=postgresql://riskops:riskops_[1;31msecret[m@db:5432/risk_validation
+[35m.env.example[m[36m:[m[32m25[m[36m:[m[1;31mSMTP[m_HOST=
+[35m.env.example[m[36m:[m[32m26[m[36m:[m[1;31mSMTP[m_PORT=587
+[35m.env.example[m[36m:[m[32m27[m[36m:[m[1;31mSMTP[m_USER=
+[35m.env.example[m[36m:[m[32m28[m[36m:[m[1;31mSMTP[m_[1;31mPASSWORD[m=
+[35m.env.example[m[36m:[m[32m31[m[36m:[mALERT_[1;31mWEBHOOK[m_URL=
+[35mREADME.md[m[36m:[m[32m71[m[36m:[m├── scheduler.py               # APScheduler daily/inbox jobs, freshness, [1;31mSMTP[m/[1;31mwebhook[m alerts
+[35mREADME.md[m[36m:[m[32m131[m[36m:[m- **No Built-In User Management UI**: Default `Viewer`, `Analyst`, and `Admin` accounts are seeded from environment variables (`VIEWER_[1;31mPASSWORD[m`, `ANALYST_[1;31mPASSWORD[m`, `ADMIN_[1;31mPASSWORD[m`); creating/rotating users dynamically requires direct database updates.
+[35mapp.py[m[36m:[m[32m33[m[36m:[m    verify_[1;31mpassword[m,
+[35mapp.py[m[36m:[m[32m88[m[36m:[m    [1;31mpassword[m: str = Field(..., min_length=1, max_length=128)
+[35mapp.py[m[36m:[m[32m355[m[36m:[m                "SELECT username, [1;31mpassword[m_hash, role, active FROM users WHERE username = ?;",
+[35mapp.py[m[36m:[m[32m358[m[36m:[m            if not user or not user["active"] or not verify_[1;31mpassword[m(payload.[1;31mpassword[m, user["[1;31mpassword[m_hash"]):
+[35mapp.py[m[36m:[m[32m359[m[36m:[m                raise HTTPException(status_code=401, detail="Invalid username or [1;31mpassword[m.")
+[35mauth.py[m[36m:[m[32m1[m[36m:[m"""Authentication and RBAC utilities (bcrypt [1;31mpassword[m hashing + HS256 JWT).
+[35mauth.py[m[36m:[m[32m13[m[36m:[mimport [1;31msecret[ms
+[35mauth.py[m[36m:[m[32m27[m[36m:[m_EPHEMERAL_[1;31mSECRET[m = [1;31msecret[ms.token_urlsafe(32)
+[35mauth.py[m[36m:[m[32m30[m[36m:[mdef get_jwt_[1;31msecret[m() -> str:
+[35mauth.py[m[36m:[m[32m31[m[36m:[m    """Read AUTH_[1;31mSECRET[m from environment or fall back to process-local [1;31msecret[m."""
+[35mauth.py[m[36m:[m[32m32[m[36m:[m    return os.environ.get("AUTH_[1;31mSECRET[m") or _EPHEMERAL_[1;31mSECRET[m
+[35mauth.py[m[36m:[m[32m35[m[36m:[mdef hash_[1;31mpassword[m(plain: str) -> str:
+[35mauth.py[m[36m:[m[32m36[m[36m:[m    """Hash a plaintext [1;31mpassword[m using bcrypt."""
+[35mauth.py[m[36m:[m[32m40[m[36m:[mdef verify_[1;31mpassword[m(plain: str, hashed: str) -> bool:
+[35mauth.py[m[36m:[m[32m41[m[36m:[m    """Verify plaintext [1;31mpassword[m against stored bcrypt hash."""
+[35mauth.py[m[36m:[m[32m57[m[36m:[m    return jwt.encode(payload, get_jwt_[1;31msecret[m(), algorithm="HS256")
+[35mauth.py[m[36m:[m[32m62[m[36m:[m    return jwt.decode(token, get_jwt_[1;31msecret[m(), algorithms=["HS256"])
+[35mauth.py[m[36m:[m[32m68[m[36m:[m    [1;31mPassword[ms are read from ADMIN_[1;31mPASSWORD[m, ANALYST_[1;31mPASSWORD[m, VIEWER_[1;31mPASSWORD[m
+[35mauth.py[m[36m:[m[32m77[m[36m:[m        ("admin", os.environ.get("ADMIN_[1;31mPASSWORD[m", "Admin!Risk2026"), "Admin"),
+[35mauth.py[m[36m:[m[32m78[m[36m:[m        ("analyst", os.environ.get("ANALYST_[1;31mPASSWORD[m", "Analyst!Risk2026"), "Analyst"),
+[35mauth.py[m[36m:[m[32m79[m[36m:[m        ("viewer", os.environ.get("VIEWER_[1;31mPASSWORD[m", "Viewer!Risk2026"), "Viewer"),
+[35mauth.py[m[36m:[m[32m84[m[36m:[m            INSERT OR IGNORE INTO users (username, [1;31mpassword[m_hash, role, active, created_at)
+[35mauth.py[m[36m:[m[32m87[m[36m:[m            (username, hash_[1;31mpassword[m(raw_pw), role, now_ts),
+[35mdocker-compose.yml[m[36m:[m[32m6[m[36m:[m      POSTGRES_[1;31mPASSWORD[m: ${POSTGRES_[1;31mPASSWORD[m:-riskops_[1;31msecret[m}
+[35mdocker-compose.yml[m[36m:[m[32m27[m[36m:[m      AUTH_[1;31mSECRET[m: ${AUTH_[1;31mSECRET[m:-change-me-in-production}
+[35mdocker-compose.yml[m[36m:[m[32m28[m[36m:[m      DATABASE_URL: postgresql://riskops:${POSTGRES_[1;31mPASSWORD[m:-riskops_[1;31msecret[m}@db:5432/risk_validation
+[35mdocs/data_dictionary.md[m[36m:[m[32m53[m[36m:[mRBAC accounts (`Viewer`, `Analyst`, `Admin` with bcrypt [1;31mpassword[m hashes) and locked background job execution status (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`).
+[35mdocs/user_guide.md[m[36m:[m[32m10[m[36m:[m- `admin` / `$ADMIN_[1;31mPASSWORD[m` (role: `Admin`)
+[35mdocs/user_guide.md[m[36m:[m[32m11[m[36m:[m- `analyst` / `$ANALYST_[1;31mPASSWORD[m` (role: `Analyst`)
+[35mdocs/user_guide.md[m[36m:[m[32m12[m[36m:[m- `viewer` / `$VIEWER_[1;31mPASSWORD[m` (role: `Viewer`)
+[35mscheduler.py[m[36m:[m[32m4[m[36m:[mConfigured via environment variables (.env). Alerts dispatch via [1;31mSMTP[m email and
+[35mscheduler.py[m[36m:[m[32m5[m[36m:[mSlack/Teams incoming [1;31mwebhook[ms on CRITICAL DQ failures, limit BREACHes, or missed
+[35mscheduler.py[m[36m:[m[32m13[m[36m:[mimport [1;31msmtp[mlib
+[35mscheduler.py[m[36m:[m[32m42[m[36m:[m        "[1;31msmtp[m_host": os.environ.get("[1;31mSMTP[m_HOST", ""),
+[35mscheduler.py[m[36m:[m[32m43[m[36m:[m        "[1;31msmtp[m_port": int(os.environ.get("[1;31mSMTP[m_PORT", "587")),
+[35mscheduler.py[m[36m:[m[32m44[m[36m:[m        "[1;31msmtp[m_user": os.environ.get("[1;31mSMTP[m_USER", ""),
+[35mscheduler.py[m[36m:[m[32m45[m[36m:[m        "[1;31msmtp[m_[1;31mpassword[m": os.environ.get("[1;31mSMTP[m_[1;31mPASSWORD[m", ""),
+[35mscheduler.py[m[36m:[m[32m48[m[36m:[m        "[1;31mwebhook[m_url": os.environ.get("ALERT_[1;31mWEBHOOK[m_URL", ""),
+[35mscheduler.py[m[36m:[m[32m57[m[36m:[m    """Send an email alert via [1;31mSMTP[m if configured; returns True when sent."""
+[35mscheduler.py[m[36m:[m[32m59[m[36m:[m    if not cfg["[1;31msmtp[m_host"] or not cfg["alert_email_to"]:
+[35mscheduler.py[m[36m:[m[32m68[m[36m:[m    with [1;31msmtp[mlib.[1;31mSMTP[m(cfg["[1;31msmtp[m_host"], cfg["[1;31msmtp[m_port"], timeout=10) as server:
+[35mscheduler.py[m[36m:[m[32m69[m[36m:[m        if cfg["[1;31msmtp[m_user"] and cfg["[1;31msmtp[m_[1;31mpassword[m"]:
+[35mscheduler.py[m[36m:[m[32m71[m[36m:[m            server.login(cfg["[1;31msmtp[m_user"], cfg["[1;31msmtp[m_[1;31mpassword[m"])
+[35mscheduler.py[m[36m:[m[32m76[m[36m:[mdef send_[1;31mwebhook[m_alert(
+[35mscheduler.py[m[36m:[m[32m81[m[36m:[m    """Send a Slack/Teams compatible JSON [1;31mwebhook[m notification."""
+[35mscheduler.py[m[36m:[m[32m83[m[36m:[m    if not cfg["[1;31mwebhook[m_url"]:
+[35mscheduler.py[m[36m:[m[32m90[m[36m:[m    resp = httpx.post(cfg["[1;31mwebhook[m_url"], json=payload, timeout=10.0)
+[35mscheduler.py[m[36m:[m[32m185[m[36m:[m    [1;31mwebhook[m_sent = send_[1;31mwebhook[m_alert(title, body, cfg)
+[35mscheduler.py[m[36m:[m[32m191[m[36m:[m        "[1;31mwebhook[m_sent": [1;31mwebhook[m_sent,
+[35mscheduler.py[m[36m:[m[32m258[m[36m:[m    [1;31mwebhook[m_sent = send_[1;31mwebhook[m_alert("RiskOps Daily Digest", digest, cfg)
+[35mscheduler.py[m[36m:[m[32m259[m[36m:[m    return {"digest": digest, "email_sent": email_sent, "[1;31mwebhook[m_sent": [1;31mwebhook[m_sent}
+[35mscheduler.py[m[36m:[m[32m286[m[36m:[m        send_[1;31mwebhook[m_alert("RiskOps Freshness Alert", f"Missing position feed by {cfg['freshness_cutoff_utc']} UTC", cfg)
+[35mscripts/build_pages.py[m[36m:[m[32m52[m[36m:[m        login_res = client.post("/api/auth/login", json={"username": "admin", "[1;31mpassword[m": "Admin!Risk2026"})
+[35msql/01_schema.sql[m[36m:[m[32m276[m[36m:[m    [1;31mpassword[m_hash TEXT NOT NULL,
+[35msql/postgres/01_schema.sql[m[36m:[m[32m199[m[36m:[m    [1;31mpassword[m_hash TEXT NOT NULL,
+[35mstatic/app.js[m[36m:[m[32m1684[m[36m:[m          [1;31mpassword[m: document.getElementById("login-[1;31mpassword[m").value,
+[35mstatic/index.html[m[36m:[m[32m852[m[36m:[m          <span>[1;31mPassword[m</span>
+[35mstatic/index.html[m[36m:[m[32m853[m[36m:[m          <input id="login-[1;31mpassword[m" type="[1;31mpassword[m" class="term-input" required />
+[35mtests/test_api.py[m[36m:[m[32m14[m[36m:[mdef _login(client: TestClient, username: str = "admin", [1;31mpassword[m: str = "Admin!Risk2026") -> TestClient:
+[35mtests/test_api.py[m[36m:[m[32m15[m[36m:[m    resp = client.post("/api/auth/login", json={"username": username, "[1;31mpassword[m": [1;31mpassword[m})
+[35mtests/test_ingestion.py[m[36m:[m[32m24[m[36m:[m    assert client.post("/api/auth/login", json={"username": "analyst", "[1;31mpassword[m": "Analyst!Risk2026"}).status_code == 200
+[35mtests/test_phase2.py[m[36m:[m[32m25[m[36m:[m    assert client.post("/api/auth/login", json={"username": "admin", "[1;31mpassword[m": "Admin!Risk2026"}).status_code == 200
+[35mtests/test_phase2.py[m[36m:[m[32m72[m[36m:[m    analyst_client.post("/api/auth/login", json={"username": "analyst", "[1;31mpassword[m": "Analyst!Risk2026"})
+[35mtests/test_phase2.py[m[36m:[m[32m177[m[36m:[m        "[1;31msmtp[m_host": "[1;31msmtp[m.example.local",
+[35mtests/test_phase2.py[m[36m:[m[32m178[m[36m:[m        "[1;31msmtp[m_port": 587,
+[35mtests/test_phase2.py[m[36m:[m[32m179[m[36m:[m        "[1;31msmtp[m_user": "",
+[35mtests/test_phase2.py[m[36m:[m[32m180[m[36m:[m        "[1;31msmtp[m_[1;31mpassword[m": "",
+[35mtests/test_phase2.py[m[36m:[m[32m183[m[36m:[m        "[1;31mwebhook[m_url": "https://hooks.example.local/risk",
+[35mtests/test_phase2.py[m[36m:[m[32m186[m[36m:[m    with patch("scheduler.[1;31msmtp[mlib.[1;31mSMTP[m") as mock_[1;31msmtp[m, patch("scheduler.httpx.post") as mock_post:
+[35mtests/test_phase2.py[m[36m:[m[32m191[m[36m:[m        assert res["[1;31mwebhook[m_sent"] is True
+[35mtests/test_phase2.py[m[36m:[m[32m192[m[36m:[m        assert mock_[1;31msmtp[m.called
+[35mtests/test_security_and_auth.py[m[36m:[m[32m33[m[36m:[m    assert anon.post("/api/auth/login", json={"username": "admin", "[1;31mpassword[m": "wrong"}).status_code == 401
+[35mtests/test_security_and_auth.py[m[36m:[m[32m37[m[36m:[m    assert viewer.post("/api/auth/login", json={"username": "viewer", "[1;31mpassword[m": "Viewer!Risk2026"}).status_code == 200
+[35mtests/test_security_and_auth.py[m[36m:[m[32m49[m[36m:[m    assert analyst.post("/api/auth/login", json={"username": "analyst", "[1;31mpassword[m": "Analyst!Risk2026"}).status_code == 200
+[35mtests/test_security_and_auth.py[m[36m:[m[32m57[m[36m:[m    client.post("/api/auth/login", json={"username": "viewer", "[1;31mpassword[m": "Viewer!Risk2026"})
+[35mtests/test_security_and_auth.py[m[36m:[m[32m75[m[36m:[m    client.post("/api/auth/login", json={"username": "analyst", "[1;31mpassword[m": "Analyst!Risk2026"})
+[35mtests/test_security_and_auth.py[m[36m:[m[32m87[m[36m:[m    client.post("/api/auth/login", json={"username": "analyst", "[1;31mpassword[m": "Analyst!Risk2026"})
+[35mtests/test_security_and_auth.py[m[36m:[m[32m118[m[36m:[m    client.post("/api/auth/login", json={"username": "analyst", "[1;31mpassword[m": "Analyst!Risk2026"})
