@@ -1,0 +1,2 @@
+position_id,as_of_date,product_id,counterparty_id,notional,market_value,exposure,currency,status
+POS-000001,2026-12-04,PRD-001,CP-001,500000.00,260000.00,250000.00,USD,ACTIVE

@@ -1,0 +1,69 @@
+# Column mapping configuration for incoming CSV/XLSX feeds.
+# Canonical column names map to accepted header aliases (matched case-insensitively).
+
+datasets:
+  positions:
+    required:
+      - position_id
+      - as_of_date
+      - product_id
+      - counterparty_id
+      - notional
+      - market_value
+      - exposure
+      - currency
+      - status
+    aliases:
+      position_id: [position_id, pos_id, id, trade_id]
+      as_of_date: [as_of_date, date, cob_date, valuation_date, trade_date]
+      product_id: [product_id, prod_id, instrument_id]
+      counterparty_id: [counterparty_id, cpty_id, cp_id, client_id]
+      notional: [notional, notional_amount, face_value]
+      market_value: [market_value, mv, mtm_value]
+      exposure: [exposure, gross_exposure, ead, risk_exposure]
+      currency: [currency, ccy, curr]
+      status: [status, position_status, trade_status]
+
+  products:
+    required:
+      - product_id
+      - product_name
+      - asset_class
+      - currency
+    aliases:
+      product_id: [product_id, prod_id]
+      product_name: [product_name, name, description]
+      asset_class: [asset_class, asset_type, book]
+      currency: [currency, ccy]
+
+  counterparties:
+    required:
+      - counterparty_id
+      - counterparty_name
+      - rating
+      - country
+    aliases:
+      counterparty_id: [counterparty_id, cpty_id, cp_id]
+      counterparty_name: [counterparty_name, name, legal_name]
+      rating: [rating, credit_rating, sp_rating]
+      country: [country, country_code, domicile]
+
+  risk_limits:
+    required:
+      - product_id
+      - limit_amount
+    aliases:
+      product_id: [product_id, prod_id]
+      limit_amount: [limit_amount, limit, max_exposure, limit_usd]
+
+  fx_rates:
+    required:
+      - as_of_date
+      - from_currency
+      - to_currency
+      - rate
+    aliases:
+      as_of_date: [as_of_date, date, rate_date]
+      from_currency: [from_currency, from_ccy, base_ccy, ccy]
+      to_currency: [to_currency, to_ccy, quote_ccy]
+      rate: [rate, fx_rate, spot_rate]

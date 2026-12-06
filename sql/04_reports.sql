@@ -2,22 +2,30 @@
 -- File: 04_reports.sql
 -- Purpose: Named report extraction queries and EXPLAIN QUERY PLAN diagnostics
 --          against the reporting views defined in 05_views.sql.
--- Notes:
---   - All columns are explicitly listed (no SELECT *).
---   - Used by run_pipeline.py to export CSVs, Excel tabs, and console summaries.
 -- =============================================================================
 
 -- @name: rpt_summary
--- Purpose: Executive pipeline summary combining latest exposure, DQ status,
---          and limit breach counts for the Summary workbook sheet.
-WITH latest_dt AS (
+-- Purpose: Executive pipeline summary combining latest base-currency exposure,
+--          DQ status, quarantine totals, and limit breach counts.
+WITH cfg AS (
+    SELECT
+        COALESCE((SELECT base_currency FROM pipeline_config WHERE config_id = 1), 'USD') AS base_currency,
+        COALESCE((SELECT config_version FROM pipeline_config WHERE config_id = 1), 1)    AS config_version
+),
+pub AS (
+    SELECT
+        COALESCE((SELECT publish_status FROM report_publications WHERE run_id = :run_id LIMIT 1), 'DRAFT') AS publish_status,
+        (SELECT approved_by FROM report_publications WHERE run_id = :run_id LIMIT 1)                      AS approved_by,
+        (SELECT approval_reason FROM report_publications WHERE run_id = :run_id LIMIT 1)                  AS approval_reason
+),
+latest_dt AS (
     SELECT MAX(as_of_date) AS latest_as_of_date
     FROM fact_positions
 ),
 latest_fact AS (
     SELECT
-        COUNT(*)                     AS latest_position_count,
-        COALESCE(SUM(exposure), 0.0) AS latest_total_exposure
+        COUNT(*)                          AS latest_position_count,
+        COALESCE(SUM(exposure_base), 0.0) AS latest_total_exposure
     FROM fact_positions AS f
     INNER JOIN latest_dt AS ld
         ON f.as_of_date = ld.latest_as_of_date
@@ -40,9 +48,15 @@ lim_agg AS (
 SELECT
     :run_id                                                              AS run_id,
     :run_timestamp                                                       AS run_timestamp,
+    cfg.config_version                                                   AS config_version,
+    pub.publish_status                                                   AS publish_status,
+    pub.approved_by                                                      AS approved_by,
+    pub.approval_reason                                                  AS approval_reason,
+    cfg.base_currency                                                    AS base_currency,
     COALESCE(ld.latest_as_of_date, 'N/A')                                AS latest_as_of_date,
     (SELECT COUNT(*) FROM stg_positions)                                 AS staging_row_count,
     (SELECT COUNT(*) FROM fact_positions)                                AS promoted_row_count,
+    (SELECT COUNT(*) FROM quarantine_positions)                          AS quarantined_row_count,
     COALESCE(lf.latest_position_count, 0)                                AS latest_position_count,
     ROUND(COALESCE(lf.latest_total_exposure, 0.0), 2)                    AS latest_total_exposure,
     COALESCE(dq.dq_pass_count, 0)                                        AS dq_pass_count,
@@ -55,7 +69,9 @@ SELECT
     END                                                                  AS overall_dq_status,
     COALESCE(la.limit_breach_count, 0)                                   AS limit_breach_count,
     COALESCE(la.limit_warning_count, 0)                                  AS limit_warning_count
-FROM latest_dt AS ld
+FROM cfg
+CROSS JOIN pub
+CROSS JOIN latest_dt AS ld
 CROSS JOIN latest_fact AS lf
 CROSS JOIN dq_agg AS dq
 CROSS JOIN lim_agg AS la;
@@ -75,18 +91,30 @@ FROM dq_check_results
 WHERE run_id = :run_id
 ORDER BY check_id;
 
+-- @name: rpt_reconciliation_bridge
+-- Purpose: Export the full Staging -> Promoted + Quarantined (by reason) bridge.
+SELECT
+    bridge_step,
+    reason_code,
+    row_count,
+    native_exposure,
+    base_exposure
+FROM v_reconciliation_bridge
+ORDER BY sort_order ASC, row_count DESC;
+
 -- @name: rpt_exposure_by_product
--- Purpose: Export daily exposure, notional, market value, and position counts
---          by product ordered most-recent first.
+-- Purpose: Export daily base-currency & native exposure by product.
 SELECT
     as_of_date,
     product_id,
     product_name,
     asset_class,
     product_currency,
+    base_currency,
     position_count,
     total_notional,
     total_market_value,
+    native_exposure,
     total_exposure,
     avg_exposure
 FROM v_exposure_by_product_day
@@ -95,13 +123,14 @@ ORDER BY
     total_exposure DESC;
 
 -- @name: rpt_dod_change
--- Purpose: Export day-over-day product exposure moves with alert flags.
+-- Purpose: Export day-over-day product base-currency exposure moves.
 SELECT
     as_of_date,
     product_id,
     product_name,
     asset_class,
     product_currency,
+    base_currency,
     current_exposure,
     prior_exposure,
     abs_change,
@@ -186,6 +215,7 @@ SELECT
     product_id,
     product_name,
     asset_class,
+    base_currency,
     total_exposure,
     rolling_5d_avg,
     rolling_5d_max
@@ -195,7 +225,7 @@ ORDER BY
     product_id ASC;
 
 -- @name: rpt_assetclass_currency
--- Purpose: Export pivot-style exposure matrix by asset class and currency.
+-- Purpose: Export pivot-style base-currency exposure matrix by asset class and source currency.
 SELECT
     as_of_date,
     asset_class,
@@ -211,13 +241,71 @@ SELECT
 FROM v_exposure_by_assetclass_currency
 ORDER BY total_exposure DESC;
 
+-- @name: rpt_counterparty_limits
+-- Purpose: Export optional counterparty risk limit utilization.
+SELECT
+    as_of_date,
+    counterparty_id,
+    counterparty_name,
+    rating,
+    country,
+    effective_from,
+    effective_to,
+    current_exposure,
+    limit_amount,
+    headroom_amount,
+    utilization_pct,
+    limit_status
+FROM v_counterparty_limit_utilization
+ORDER BY utilization_pct DESC, counterparty_id ASC;
+
+-- @name: rpt_compare_dates
+-- Purpose: Compare product exposures and position counts between any two dates.
+WITH date_a_exp AS (
+    SELECT
+        product_id,
+        product_name,
+        asset_class,
+        position_count AS positions_a,
+        total_exposure AS exposure_a
+    FROM v_exposure_by_product_day
+    WHERE as_of_date = :date_a
+),
+date_b_exp AS (
+    SELECT
+        product_id,
+        product_name,
+        asset_class,
+        position_count AS positions_b,
+        total_exposure AS exposure_b
+    FROM v_exposure_by_product_day
+    WHERE as_of_date = :date_b
+)
+SELECT
+    p.product_id,
+    p.product_name,
+    p.asset_class,
+    COALESCE(a.positions_a, 0) AS positions_a,
+    COALESCE(b.positions_b, 0) AS positions_b,
+    ROUND(COALESCE(a.exposure_a, 0.0), 2) AS exposure_a,
+    ROUND(COALESCE(b.exposure_b, 0.0), 2) AS exposure_b,
+    ROUND(COALESCE(b.exposure_b, 0.0) - COALESCE(a.exposure_a, 0.0), 2) AS abs_diff,
+    CASE
+        WHEN COALESCE(a.exposure_a, 0.0) > 0.0
+        THEN ROUND((COALESCE(b.exposure_b, 0.0) - a.exposure_a) * 100.0 / a.exposure_a, 2)
+        ELSE NULL
+    END AS pct_diff
+FROM dim_product AS p
+LEFT JOIN date_a_exp AS a ON a.product_id = p.product_id
+LEFT JOIN date_b_exp AS b ON b.product_id = p.product_id
+WHERE a.product_id IS NOT NULL OR b.product_id IS NOT NULL
+ORDER BY ABS(COALESCE(b.exposure_b, 0.0) - COALESCE(a.exposure_a, 0.0)) DESC, p.product_id ASC;
+
 -- =============================================================================
 -- Query Plan Diagnostics for the Two Heaviest Analytical / DQ Queries
 -- =============================================================================
 
 -- @name: explain_heavy_query_1
--- Purpose: Inspect SQLite execution plan for v_dod_change (windowed LAG over
---          product-day aggregation of fact_positions).
 EXPLAIN QUERY PLAN
 SELECT
     as_of_date,
@@ -231,8 +319,6 @@ FROM v_dod_change
 ORDER BY as_of_date DESC, product_id;
 
 -- @name: explain_heavy_query_2
--- Purpose: Inspect SQLite execution plan for DQ07 (3-sigma + DoD outlier scan
---          across full stg_positions).
 EXPLAIN QUERY PLAN
 WITH valid_exposures AS (
     SELECT

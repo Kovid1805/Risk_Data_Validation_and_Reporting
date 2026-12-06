@@ -1,2 +1,0 @@
-run_id,run_timestamp,latest_as_of_date,staging_row_count,promoted_row_count,latest_position_count,latest_total_exposure,dq_pass_count,dq_fail_count,critical_fail_count,warning_fail_count,overall_dq_status,limit_breach_count,limit_warning_count
-RUN-20261206061726-55f85b,2026-12-06T06:17:26Z,2026-12-04,100010,99858,1666,373931897.22,2,8,6,2,FAIL,4,6

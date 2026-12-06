@@ -1,17 +1,34 @@
 # Risk Data Validation and Reporting
 
-A **SQL-first** financial risk operations QA and reporting pipeline. All data quality validation, clean-row promotion, reconciliation, and analytical exposure reporting live in `sql/*.sql`, orchestrated by a thin Python runner (`run_pipeline.py`) that logs audit evidence and exports CSV and formatted Excel reports.
+**Live GitHub Pages Demo (Static Browser Mode)**: https://kovid1805.github.io/Project-2/
+
+A **SQL-first** financial risk operations QA, governance, and reporting platform. All validation checks (`DQ01`–`DQ11`), FX base-currency conversion, quarantine routing, reconciliation bridge math, exception tracking, and analytical reporting live in `sql/*.sql`, orchestrated by a thin Python pipeline runner (`run_pipeline.py`), APScheduler automation (`scheduler.py`), and a Carbon-Teal dark FastAPI dashboard (`app.py`).
+
+---
+
+## Documentation & Runbooks
+- [User Guide](docs/user_guide.md) — RBAC roles (`Viewer` / `Analyst` / `Admin`), file uploads, `inbox/`, exception waivers, and publish gate.
+- [Data Dictionary](docs/data_dictionary.md) — Schema reference for all tables (`stg_positions`, `fact_positions`, `quarantine_positions`, `fx_rates`, `load_runs`, `exceptions`, `report_publications`, `dq_rules`, `users`).
+- [DQ Rules Catalog & Remediation Runbook](docs/dq_rules_runbook.md) — Detailed rules catalog and "what to do when it fails" operational playbooks for `DQ01`–`DQ11`.
+
+---
+
+## Web Terminal Preview
+
+| QA Gate, Reconciliation Bridge & Drill-Down | Limits & Concentration Pareto |
+| --- | --- |
+| ![QA Gate & Audit](docs/screenshots/dq_audit.png) | ![Limits & Counterparties](docs/screenshots/limits_pareto.png) |
 
 ---
 
 ## Architecture & Data Flow
 
-1. **Schema & Config (`sql/01_schema.sql`)**: Creates reference dimensions (`dim_product`, `dim_counterparty`, `risk_limits`), unconstrained raw staging (`stg_positions`), constrained analytical fact storage (`fact_positions`), audit logging (`dq_check_results`), and single-row runtime configuration (`pipeline_config`).
-2. **Staging Ingestion (`generate_sample_data.py`)**: Loads realistic multi-asset position data (and deliberate anomalies) into `stg_positions`.
-3. **Pre-Promotion Data Quality (`sql/03_dq_checks.sql`)**: Executes `DQ01`–`DQ09` on `stg_positions` and records `PASS`/`FAIL` audit rows in `dq_check_results`.
-4. **Clean-Row Promotion (`sql/02_load_staging.sql`)**: Deduplicates `(position_id, as_of_date)` keys and promotes only records satisfying every domain, null, and foreign-key rule into `fact_positions`.
-5. **Post-Promotion Reconciliation (`sql/03_dq_checks.sql`)**: Executes `DQ10` to reconcile total staging exposure vs promoted fact exposure.
-6. **Analytical Views & Reports (`sql/05_views.sql`, `sql/04_reports.sql`)**: Builds risk views and exports CSV files plus a styled multi-tab Excel workbook (`reports/risk_report.xlsx`).
+1. **Real-Data Ingestion (`ingest.py`, `mapping.yaml`, `inbox/`)**: Accepts CSV/XLSX uploads via `POST /api/upload` or automatic `inbox/` folder scans for `positions`, `products`, `counterparties`, `risk_limits`, and `fx_rates`. Rejects missing required columns explicitly, computes SHA-256 hashes in `load_runs`, enforces **idempotency per `as_of_date`**, and tags every row with `load_id` and `source_row_number`.
+2. **Pre-Promotion DQ Suite (`sql/03_dq_checks.sql`)**: Runs `DQ01`–`DQ09` + `DQ11` against unconstrained `stg_positions` using dynamic rule severities/thresholds from `dq_rules` and logs `PASS`/`FAIL` audit rows stamped with `config_version`.
+3. **FX Conversion, Deterministic Deduplication & Quarantine (`sql/02_load_staging.sql`)**: Converts exposures to `pipeline_config.base_currency` via `fx_rates`, promotes clean rows to `fact_positions`, promotes only the earliest deterministic row for `EXACT_DUPLICATE` keys, and routes **all** copies of `CONFLICTING_DUPLICATE` keys plus all other defects to `quarantine_positions` with an explicit `reason_code`.
+4. **Reconciliation Bridge (`DQ10`, `v_reconciliation_bridge`)**: Proves `Staging = Promoted + Quarantined (by reason)` with `UNEXPLAINED_VARIANCE = 0.00`.
+5. **Exceptions & Publish Gate**: Failures auto-open `OPEN` records in `exceptions` (transitionable to `ACKNOWLEDGED`, `RESOLVED`, or `WAIVED` with immutable `exception_history`). Reports start in `DRAFT`; publishing with any `CRITICAL` failure requires **Admin** approval and a written reason (`PUBLISHED_WITH_WAIVERS`).
+6. **Analytical Views & Exports (`sql/05_views.sql`, `sql/04_reports.sql`)**: Exports CSV reports and a styled multi-tab Excel workbook (`reports/risk_report.xlsx` including `Summary` with `publish_status` and `Reconciliation_Bridge`).
 
 ---
 
@@ -20,63 +37,15 @@ A **SQL-first** financial risk operations QA and reporting pipeline. All data qu
 ```mermaid
 erDiagram
     dim_product ||--o{ fact_positions : "product_id"
-    dim_product ||--|| risk_limits : "product_id"
+    dim_product ||--o{ risk_limits : "product_id"
     dim_counterparty ||--o{ fact_positions : "counterparty_id"
-    stg_positions }o..o{ fact_positions : "validated & promoted"
-
-    dim_product {
-        TEXT product_id PK
-        TEXT product_name
-        TEXT asset_class
-        TEXT currency
-    }
-
-    dim_counterparty {
-        TEXT counterparty_id PK
-        TEXT counterparty_name
-        TEXT rating
-        TEXT country
-    }
-
-    risk_limits {
-        TEXT product_id PK,FK
-        REAL limit_amount
-    }
-
-    stg_positions {
-        TEXT position_id "Unconstrained"
-        TEXT as_of_date
-        TEXT product_id
-        TEXT counterparty_id
-        REAL notional
-        REAL market_value
-        REAL exposure
-        TEXT currency
-        TEXT status
-    }
-
-    fact_positions {
-        TEXT position_id PK
-        TEXT as_of_date PK
-        TEXT product_id FK
-        TEXT counterparty_id FK
-        REAL notional
-        REAL market_value
-        REAL exposure
-        TEXT currency
-        TEXT status
-    }
-
-    dq_check_results {
-        TEXT run_id PK
-        TEXT check_id PK
-        TEXT run_timestamp
-        TEXT check_name
-        TEXT severity
-        TEXT status
-        INTEGER failed_row_count
-        TEXT details
-    }
+    dim_counterparty ||--o{ counterparty_limits : "counterparty_id"
+    fx_rates }o..o{ fact_positions : "exposure_base"
+    load_runs ||--o{ stg_positions : "load_id"
+    stg_positions }o..o{ fact_positions : "promoted clean"
+    stg_positions }o..o{ quarantine_positions : "rejected with reason_code"
+    dq_check_results ||--o{ exceptions : "check_id"
+    exceptions ||--o{ exception_history : "exception_id"
 ```
 
 ---
@@ -86,140 +55,80 @@ erDiagram
 ```text
 risk_validation/
 ├── sql/
-│   ├── 01_schema.sql          # DDL, constraints, pipeline_config, covering indexes
-│   ├── 02_load_staging.sql    # Staging summary & clean-row promotion SQL
-│   ├── 03_dq_checks.sql       # DQ01-DQ10 checks + pre/post roll-up inserts
+│   ├── 01_schema.sql          # SQLite DDL, migrations, RBAC users, effective-dated limits
+│   ├── 02_load_staging.sql    # FX conversion, deterministic dedup, quarantine routing
+│   ├── 03_dq_checks.sql       # DQ01-DQ11 checks, roll-ups, exception/publish init
 │   ├── 04_reports.sql         # Named report extraction queries & EXPLAIN QUERY PLAN
-│   └── 05_views.sql           # Analytical risk views
-├── tests/
-│   ├── test_dq_checks.py      # Unit tests for DQ01-DQ10 + clean/empty edge cases
-│   └── test_reports.py        # Unit tests for DoD, limits, movers, concentration, rolling
-├── reports/                   # Generated CSVs and risk_report.xlsx
-├── generate_sample_data.py    # Realistic sample generator + 1M-row benchmark mode
-├── run_pipeline.py            # Thin SQL runner, console summary, CSV/Excel exporter
-├── requirements.txt
-└── README.md
+│   ├── 05_views.sql           # Base-currency analytical views & 30-day DQ trends
+│   └── postgres/              # Native PostgreSQL dialect SQL files
+├── docs/                      # User guide, data dictionary, runbook, screenshots
+├── inbox/                     # Watched drop folder (processed/ & rejected/ archive)
+├── templates/                 # Downloadable CSV templates
+├── tests/                     # 39 pytest unit, ingestion, governance & security tests
+├── static/                    # Carbon-Teal dark UI (index.html, styles.css, app.js)
+├── app.py                     # Hardened FastAPI server (RBAC, rate limits, async jobs, /health)
+├── auth.py                    # bcrypt + HS256 JWT auth & RBAC role helpers
+├── ingest.py                  # CSV/XLSX parser, mapping.yaml validator, inbox scanner
+├── migrations.py              # schema_migrations version tracker
+├── scheduler.py               # APScheduler daily/inbox jobs, freshness, SMTP/webhook alerts
+├── logging_config.py          # Structured JSON logger
+├── run_pipeline.py            # Thin SQL CLI runner & Excel/CSV exporter
+├── generate_sample_data.py    # Synthetic generator + injected_issues.json (DEMO_MODE)
+├── mapping.yaml               # Canonical column aliases
+├── Dockerfile                 # Non-root container build with /health check
+├── docker-compose.yml         # App + PostgreSQL 16 service stack
+├── .env.example               # Environment configuration template
+└── requirements.txt           # Pinned package dependencies
 ```
-
----
-
-## Data Quality Checks (`sql/03_dq_checks.sql`)
-
-| ID | Check Name | Severity | Stage | Description |
-| --- | --- | --- | --- | --- |
-| `DQ01` | Null Check on Critical Columns | `CRITICAL` | Pre-promote | Flags `NULL` or blank values in `position_id`, `as_of_date`, `product_id`, `counterparty_id`, or `exposure`. |
-| `DQ02` | Duplicate Positions | `CRITICAL` | Pre-promote | Flags duplicate `(position_id, as_of_date)` keys, returning all copies and `copy_count`. |
-| `DQ03` | Negative Monetary Values | `CRITICAL` | Pre-promote | Flags negative `notional`, `market_value`, or `exposure`. |
-| `DQ04` | Orphan Dimension Keys | `CRITICAL` | Pre-promote | Flags `product_id` or `counterparty_id` missing from `dim_product` / `dim_counterparty`. |
-| `DQ05` | Missing Business Days | `WARNING` | Pre-promote | Uses a recursive calendar CTE to detect missing weekdays between min/max staging dates (excluding weekends). |
-| `DQ06` | Stale or Future Dates | `WARNING` | Pre-promote | Flags `as_of_date` after `pipeline_config.as_of_date` or older than `lookback_days`. |
-| `DQ07` | Exposure Outliers | `WARNING` | Pre-promote | Flags exposures `> 3` standard deviations from the product mean or `> 50%` day-over-day jump. |
-| `DQ08` | Invalid Currency or Status | `CRITICAL` | Pre-promote | Flags unsupported ISO currency codes or invalid lifecycle statuses (`ACTIVE`, `SETTLED`, `MATURED`, `CANCELLED`). |
-| `DQ09` | Daily Completeness | `WARNING` | Pre-promote | Compares daily row count against trailing 5-day average (`ROWS BETWEEN 5 PRECEDING AND 1 PRECEDING`), flagging drops `> 20%`. |
-| `DQ10` | Staging vs Fact Reconciliation | `CRITICAL` | Post-promote | Reconciles total staging exposure against promoted `fact_positions` exposure and logs quarantined variance. |
-
-Exit code is `1` if any `CRITICAL` check fails, and `0` otherwise.
-
----
-
-## Analytical Risk Views (`sql/05_views.sql`)
-
-- **`v_exposure_by_product_day`**: Daily total exposure, notional, market value, position count, and average exposure per product.
-- **`v_dod_change`**: Day-over-day change per product via `LAG()`, with absolute change, `%` change (null-safe on Day 1 and zero prior exposure), and `ALERT`/`OK` flag against `pipeline_config.dod_threshold_pct`.
-- **`v_top_movers`**: Top 5 products ranked (`RANK()`) by absolute DoD exposure change on the latest reporting date.
-- **`v_limit_utilization`**: Latest-date product exposure vs `risk_limits`, classified as `OK` (`<= 80%`), `WARNING` (`> 80%` to `100%`), or `BREACH` (`> 100%`).
-- **`v_concentration`** & **`v_top_10_counterparties`**: Latest-date exposure share `%` across both `PRODUCT` and `COUNTERPARTY` dimensions using `SUM() OVER` and `RANK() OVER`, plus Top-10 counterparties with cumulative share.
-- **`v_rolling_exposure`**: 5-day rolling average and rolling peak (`MAX`) exposure per product.
-- **`v_exposure_by_assetclass_currency`**: Pivot-style matrix of latest-date exposure by asset class across settlement currencies (`USD`, `EUR`, `GBP`, `JPY`, `CHF`, `Other`).
 
 ---
 
 ## How to Run
 
 ```powershell
-# Install dependencies
+# 1. Install pinned dependencies
 pip install -r requirements.txt
 
-# Run full pipeline (~100,000 rows with deliberate DQ anomalies -> exit code 1)
+# 2. Launch the secured Web Terminal (binds 127.0.0.1:8000 by default)
+#    Set DEMO_MODE=true to enable synthetic demo generation & banner
+uvicorn app:app --host 127.0.0.1 --port 8000
+
+# 3. Run CLI pipeline (~100,000 rows synthetic QA run)
 python run_pipeline.py --db risk_data.db --export-dir reports --threshold 10.0
 
-# Run with clean generated data (all DQ checks pass -> exit code 0)
-python run_pipeline.py --db clean_risk.db --export-dir reports_clean --clean
+# 4. Scan inbox/ real feeds and run validation
+python run_pipeline.py --db risk_data.db --scan-inbox --export-dir reports
 
-# Run 1,000,000-row benchmark with stage timings & EXPLAIN QUERY PLAN
-python run_pipeline.py --db benchmark_1m.db --export-dir reports_1m --rows 1000000 --benchmark
+# 5. Start APScheduler daemon (daily EOD + inbox watcher + alerts)
+python scheduler.py
 
-# Run pytest unit tests
-python -m pytest -v
-```
+# 6. Run full pytest suite (39 tests)
+pytest -v
 
-### CLI Flags (`run_pipeline.py`)
-
-| Flag | Default | Description |
-| --- | --- | --- |
-| `--db` | `risk_data.db` | Target SQLite database file |
-| `--as-of-date` | Today (`YYYY-MM-DD`) | Reference date stored in `pipeline_config` |
-| `--threshold` | `10.0` | Percentage threshold for DoD move alerts |
-| `--export-dir` | `reports` | Directory for CSV exports and `risk_report.xlsx` |
-| `--rows` | `100000` | Approximate sample position rows to generate |
-| `--clean` | `False` | Generate clean data without injected anomalies |
-| `--skip-load` | `False` | Validate existing `stg_positions` without regenerating |
-| `--benchmark` | `False` | Print stage timings and `EXPLAIN QUERY PLAN` output |
-
----
-
-## Sample Console Output (100k Run)
-
-```text
-==============================================================================
-RISK DATA VALIDATION AND REPORTING PIPELINE
-==============================================================================
-Staging Rows         : 100,010
-Promoted Fact Rows   : 99,858
-Latest Date Exposure : 373,931,897.22
-------------------------------------------------------------------------------
-DQ Summary           : PASS=2 | FAIL=8 (CRITICAL=6, WARNING=2) | OVERALL=FAIL
-------------------------------------------------------------------------------
-Check  Severity  Status   Failed Rows  Check Name
-DQ01   CRITICAL  FAIL              30  Null Check on Critical Columns
-DQ02   CRITICAL  FAIL             100  Duplicate Positions (position_id + as_of_date)
-DQ03   CRITICAL  FAIL              40  Negative Monetary Values
-DQ04   CRITICAL  FAIL              20  Orphan Dimension Keys
-DQ05   WARNING   FAIL               2  Missing Business Days
-DQ06   WARNING   PASS               0  Stale or Future Dates
-DQ07   WARNING   FAIL              32  Exposure Outliers (>3 StdDev or >50% DoD Jump)
-DQ08   CRITICAL  FAIL              12  Invalid Currency or Status Codes
-DQ09   WARNING   PASS               0  Daily Completeness vs Trailing 5-Day Average
-DQ10   CRITICAL  FAIL               1  Staging vs Fact Exposure Reconciliation
+# 7. Docker Compose (App + PostgreSQL)
+docker compose up --build
 ```
 
 ---
 
-## 1M-Row Benchmark & Index Optimization
+## Benchmark & Machine Specs
 
-Running against **1,000,010 staging rows** (`999,858` promoted fact rows):
+**Test Machine**:
+- **CPU**: 13th Gen Intel(R) Core(TM) i5-13450HX (10 cores / 16 logical processors)
+- **RAM**: 15.71 GB
+- **OS**: Microsoft Windows NT 10.0.26300.0
+- **Runtime**: Python `3.12.16`, SQLite `3.54.1`
 
-- **Before optimization**: `v_exposure_by_product_day` grouped by `(as_of_date, product_id, ...)` against an index starting with `product_id`, causing a 1M-row `USE TEMP B-TREE FOR GROUP BY`, while `v_top_movers` scanned all 60 days. Total report query stage took **32.214s** (`rpt_dod_change`: `8.968s`, `rpt_rolling_exposure`: `8.556s`, `rpt_top_movers`: `8.293s`).
-- **After optimization**:
-  1. Aggregated `fact_positions` by `(product_id, as_of_date)` inside a CTE in `v_exposure_by_product_day` so SQLite performs a **covering index scan** (`SCAN f USING COVERING INDEX idx_fact_pos_product_date`) with **zero temp B-tree for GROUP BY**.
-  2. Scoped `v_top_movers` to the latest two reporting dates and used direct scalar `MAX(as_of_date)` index seeks in `v_limit_utilization`, `v_concentration`, and `v_exposure_by_assetclass_currency`.
-  3. Added covering columns to `idx_stg_pos_id_date`, `idx_stg_pos_product`, and `idx_fact_pos_date_product`, plus SQLite WAL/memory pragmas.
-- **Optimized 1M-row report timings** (total `7_query_reports`: **1.390s**, >23x faster):
-  - `rpt_summary`: `0.302s`
-  - `rpt_dq_results`: `0.000s`
-  - `rpt_exposure_by_product`: `0.539s`
-  - `rpt_dod_change`: `0.618s`
-  - `rpt_top_movers`: `0.025s`
-  - `rpt_limit_utilization`: `0.178s`
-  - `rpt_concentration`: `0.063s`
-  - `rpt_top_10_counterparties`: `0.036s`
-  - `rpt_rolling_exposure`: `0.519s`
-  - `rpt_assetclass_currency`: `0.462s`
+**100,000-Row Pipeline Run** (`99,702` staging rows → `99,458` promoted, `244` quarantined):
+- **Total Runtime**: **`12.40s`** (`1_schema_setup: 0.033s`, `2_load_staging: 3.103s`, `3_dq_pre_promote: 1.480s`, `4_promote_clean_rows: 4.902s`, `5_dq_post_promote: 0.019s`, `6_build_views: 0.005s`, `7_query_reports: 0.196s`, `8_export_reports: 2.599s`)
+
+**1,000,000-Row Benchmark** (`995,802` staging rows → `994,808` promoted, `994` quarantined):
+- **Total Runtime**: **`130.41s`** (`1_schema_setup: 0.025s`, `2_load_staging: 31.020s`, `3_dq_pre_promote: 24.052s`, `4_promote_clean_rows: 64.827s`, `5_dq_post_promote: 2.538s`, `6_build_views: 0.005s`, `7_query_reports: 4.612s`, `8_export_reports: 3.069s`)
 
 ---
 
-## Design Decisions
-
-1. **Staging-then-Promote Pattern**: Loading into an unconstrained `stg_positions` table ensures upstream feed defects (nulls, duplicates, orphan keys, negative values) never abort ingestion silently or partially. Instead, SQL DQ checks capture full audit evidence before clean rows are promoted to `fact_positions`, and `DQ10` reconciles the exact quarantined exposure variance.
-2. **Parameter-Free SQL Views via `pipeline_config`**: SQLite views disallow bind parameters (`:threshold`). Storing `as_of_date`, `lookback_days`, and `dod_threshold_pct` in a single-row `pipeline_config` table keeps all views dynamically configurable from the CLI while remaining queryable from any SQL client.
-3. **ANSI SQL & PostgreSQL Portability**: Queries use standard CTEs and SQL:2003 window functions (`LAG`, `RANK`, `ROW_NUMBER`, `SUM/AVG/MAX OVER`), with inline comments noting PostgreSQL equivalents (`STDDEV_POP`, `GENERATE_SERIES`, `EXTRACT(DOW ...)`, `COPY`).
+## Limitations
+- **Default Storage Engine**: The application runtime (`app.py`, `run_pipeline.py`, `ingest.py`) executes against SQLite by default; `sql/postgres/` provides the PostgreSQL DDL/query dialect and `docker-compose.yml` provisions PostgreSQL 16, but full runtime driver switching (`psycopg`) is not yet wired into `app.py`.
+- **Single-Node Locking & Rate Limiting**: Pipeline concurrency lock (`threading.Lock`) and sliding-window rate limiting are in-process, suitable for single-instance deployments rather than multi-worker horizontal scaling without Redis/distributed locks.
+- **No Built-In User Management UI**: Default `Viewer`, `Analyst`, and `Admin` accounts are seeded from environment variables (`VIEWER_PASSWORD`, `ANALYST_PASSWORD`, `ADMIN_PASSWORD`); creating/rotating users dynamically requires direct database updates.
+- **Static FX Spot Lookup**: FX conversion uses exact `(as_of_date, from_currency, to_currency)` matches in `fx_rates` rather than carry-forward/prior-day interpolation when a rate is missing (missing rates intentionally trigger `DQ11` and quarantine).

@@ -1,6 +1,0 @@
-mover_rank,as_of_date,product_id,product_name,asset_class,current_exposure,prior_exposure,abs_change,pct_change,move_status
-1,2026-12-04,PRD-016,WTI Crude Oil Future,Commodities,28520735.65,23048662.28,5472073.37,23.74,ALERT
-2,2026-12-04,PRD-005,US Tech Single-Stock Basket,Equities,25635382.37,20702041.19,4933341.18,23.83,ALERT
-3,2026-12-04,PRD-001,US Large Cap Equity Swap,Equities,28207400.59,24713994.06,3493406.53,14.14,ALERT
-4,2026-12-04,PRD-019,Henry Hub Natural Gas Swap,Commodities,14420057.45,17853902.61,-3433845.16,-19.23,ALERT
-5,2026-12-04,PRD-010,EM Sovereign CDS Index,Fixed Income,11930004.88,14739134.75,-2809129.87,-19.06,ALERT

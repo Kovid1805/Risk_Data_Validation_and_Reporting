@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: riskops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-riskops_secret}
+      POSTGRES_DB: risk_validation
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./sql/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U riskops -d risk_validation"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      DEMO_MODE: ${DEMO_MODE:-false}
+      AUTH_SECRET: ${AUTH_SECRET:-change-me-in-production}
+      DATABASE_URL: postgresql://riskops:${POSTGRES_PASSWORD:-riskops_secret}@db:5432/risk_validation
+      RISK_DB_PATH: /app/data/risk_data.db
+    volumes:
+      - ./inbox:/app/inbox
+      - ./reports:/app/reports
+      - app_data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pg_data:
+  app_data:

@@ -1,17 +1,18 @@
 """Sample data generator for the Risk Data Validation and Reporting pipeline.
 
-Generates realistic reference dimensions (products, counterparties, risk limits)
-and multi-day position records with deliberate data quality issues for QA testing,
-plus a high-volume benchmark mode (--rows 1000000).
+Generates realistic reference dimensions (products, counterparties, risk limits,
+daily FX rates) and multi-day position records with exact, orthogonal injected
+data quality issues recorded to injected_issues.json, plus a 1M-row benchmark mode.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
-import math
+import json
 import random
 import sqlite3
+import uuid
 from pathlib import Path
 from typing import Iterable
 
@@ -73,6 +74,18 @@ COUNTERPARTIES: list[tuple[str, str, str, str]] = [
     ("CP-030", "Nordea Bank Abp", "AA-", "FI"),
 ]
 
+BASE_FX_TO_USD: dict[str, float] = {
+    "USD": 1.0000,
+    "EUR": 1.0850,
+    "GBP": 1.2720,
+    "JPY": 0.0067,
+    "CHF": 1.1310,
+    "CAD": 0.7320,
+    "AUD": 0.6540,
+    "SGD": 0.7450,
+    "HKD": 0.1285,
+}
+
 VALID_STATUSES = ("ACTIVE", "SETTLED", "MATURED", "CANCELLED")
 STATUS_WEIGHTS = (0.78, 0.10, 0.08, 0.04)
 
@@ -95,25 +108,24 @@ def generate_positions_batches(
     seed: int = 42,
     inject_issues: bool = True,
     batch_size: int = 25_000,
-) -> tuple[list[tuple[str, str]], Iterable[list[tuple]]]:
-    """Build dimension records and stream position batches ready for SQLite insert."""
+    load_id: str = "DEMO-GEN",
+) -> tuple[list[tuple[str, float]], list[tuple[str, str, str, float]], dict[str, int], Iterable[list[tuple]]]:
+    """Build risk limits, FX rates, manifest counts, and stream position batches."""
     rng = random.Random(seed)
     ref_end = end_date or dt.date.today()
-    # Ensure ref_end lands on a weekday so latest business date is deterministic
     while ref_end.weekday() >= 5:
         ref_end -= dt.timedelta(days=1)
 
     all_bdays = generate_business_days(ref_end, count_with_gaps=62)
-    # Deliberately omit 2 interior business days so DQ05 detects 2 gaps
     missing_indices = {18, 41} if inject_issues else set()
     active_bdays = [d for idx, d in enumerate(all_bdays) if idx not in missing_indices]
     num_days = len(active_bdays)
     rows_per_day = max(1, target_rows // num_days)
+    low_vol_day_idx = 28 if (inject_issues and num_days > 30 and rows_per_day >= 10) else -1
+    missing_fx_day_idx = 35 if (inject_issues and num_days > 36) else -1
 
-    # Pre-assign stable base positions across products and counterparties
     num_products = len(PRODUCTS)
     num_cptys = len(COUNTERPARTIES)
-    # Skew counterparty weights so concentration report shows realistic top-10 share
     cpty_weights = [1.0 / ((i + 1) ** 0.65) for i in range(num_cptys)]
 
     prod_ids = [p[0] for p in PRODUCTS]
@@ -121,72 +133,104 @@ def generate_positions_batches(
     prod_base = [p[4] for p in PRODUCTS]
     cpty_ids = [c[0] for c in COUNTERPARTIES]
 
-    # Pre-assign product/cpty per slot index for consistent daily book
     slot_prod_idx = [i % num_products for i in range(rows_per_day)]
     slot_cpty_idx = rng.choices(range(num_cptys), weights=cpty_weights, k=rows_per_day)
     slot_status = rng.choices(VALID_STATUSES, weights=STATUS_WEIGHTS, k=rows_per_day)
-    slot_scale = [rng.uniform(0.55, 1.55) for _ in range(rows_per_day)]
+    scale_ladder = (0.60, 0.82, 1.00, 1.22, 1.48)
+    slot_scale = [
+        scale_ladder[((slot // num_products) + (slot % num_products)) % len(scale_ladder)]
+        * rng.uniform(0.95, 1.05)
+        for slot in range(rows_per_day)
+    ]
 
-    # Daily market drift factors per product; amplify latest day on a few products for Top Movers
+    # Clamp normal daily drift so clean days never cross DQ07 (>50% DoD / >3 sigma)
     daily_factors: list[list[float]] = []
     cur_factors = [1.0] * num_products
     for day_idx in range(num_days):
         day_vec = []
         for p_idx in range(num_products):
-            shock = rng.gauss(0.001, 0.018)
+            shock = max(-0.045, min(0.045, rng.gauss(0.001, 0.015)))
             if day_idx == num_days - 1:
-                if p_idx in (4, 15):  # Tech Basket + WTI Crude surge
+                if p_idx in (4, 15):
                     shock = 0.24
-                elif p_idx in (9, 18):  # EM CDS + Nat Gas drop
+                elif p_idx in (9, 18):
                     shock = -0.19
                 elif p_idx == 0:
                     shock = 0.14
-            cur_factors[p_idx] = max(0.35, cur_factors[p_idx] * (1.0 + shock))
+            cur_factors[p_idx] = max(0.65, min(1.45, cur_factors[p_idx] * (1.0 + shock)))
             day_vec.append(cur_factors[p_idx])
         daily_factors.append(day_vec)
 
-    # Compute expected steady-state daily exposure per product to calibrate risk_limits
+    # FX rates table (all currencies -> USD across active days; omit CHF on missing_fx_day_idx)
+    fx_rate_rows: list[tuple[str, str, str, float]] = []
+    missing_fx_date_str = active_bdays[missing_fx_day_idx].isoformat() if missing_fx_day_idx >= 0 else None
+    fx_lookup: dict[tuple[str, str], float] = {}
+    for day_idx, bdate in enumerate(active_bdays):
+        bdate_str = bdate.isoformat()
+        for ccy, base_rate in BASE_FX_TO_USD.items():
+            if day_idx == missing_fx_day_idx and ccy == "CHF":
+                continue
+            rate_val = 1.0 if ccy == "USD" else round(base_rate * (1.0 + rng.uniform(-0.008, 0.008)), 6)
+            fx_rate_rows.append((bdate_str, ccy, "USD", rate_val))
+            fx_lookup[(bdate_str, ccy)] = rate_val
+
     approx_slots_per_prod = max(1.0, rows_per_day / num_products)
     risk_limit_rows: list[tuple[str, float]] = []
     for p_idx, p in enumerate(PRODUCTS):
-        expected_daily = approx_slots_per_prod * p[4] * 1.05 * daily_factors[-1][p_idx]
-        risk_limit_rows.append((p[0], round(expected_daily * p[5], 2)))
+        last_date = active_bdays[-1].isoformat()
+        fx_to_usd = fx_lookup.get((last_date, p[3]), BASE_FX_TO_USD.get(p[3], 1.0))
+        expected_daily_base = approx_slots_per_prod * p[4] * daily_factors[-1][p_idx] * fx_to_usd
+        risk_limit_rows.append((p[0], round(expected_daily_base * p[5], 2)))
 
-    # Decide exact indices in the stream to inject dirty data (when inject_issues=True)
-    total_clean_est = num_days * rows_per_day
-    reserved_indices: set[int] = set()
+    # Count CHF rows on missing_fx_day_idx for exact DQ11 manifest
+    dq11_expected = 0
+    if missing_fx_day_idx >= 0:
+        day_slots = rows_per_day
+        dq11_expected = sum(1 for s in range(day_slots) if prod_ccys[slot_prod_idx[s]] == "CHF")
 
-    def pick_unique_indices(count: int) -> list[int]:
-        chosen: list[int] = []
-        attempts = 0
-        limit = min(count, max(0, total_clean_est - len(reserved_indices)))
-        while len(chosen) < limit and attempts < limit * 20:
-            attempts += 1
-            idx = rng.randrange(total_clean_est)
-            if idx not in reserved_indices:
-                reserved_indices.add(idx)
-                chosen.append(idx)
-        return chosen
+    # Orthogonal injected anomaly counts (dedicated rows so counts match injected_issues.json 1:1)
+    n_nulls = 30 if inject_issues else 0
+    n_exact_dups = 45 if inject_issues else 0       # 45 pairs = 90 participating rows
+    n_conflict_dups = 5 if inject_issues else 0     # 5 pairs = 10 participating rows
+    n_negs = 40 if inject_issues else 0
+    n_orphans = 20 if inject_issues else 0
+    n_stale_future = 4 if inject_issues else 0      # 2 stale + 2 future
+    n_outliers = 15 if inject_issues else 0         # > 3 std dev spikes on PRD-001
+    n_bad_ccy_status = 12 if inject_issues else 0   # 8 bad currencies + 4 bad statuses
 
-    null_indices = set(pick_unique_indices(30)) if inject_issues else set()
-    dup_indices = set(pick_unique_indices(50)) if inject_issues else set()
-    neg_indices = set(pick_unique_indices(40)) if inject_issues else set()
-    orphan_indices = set(pick_unique_indices(20)) if inject_issues else set()
-    outlier_indices = set(pick_unique_indices(15)) if inject_issues else set()
-    bad_ccy_indices = set(pick_unique_indices(8)) if inject_issues else set()
-    bad_status_indices = set(pick_unique_indices(4)) if inject_issues else set()
+    manifest: dict[str, int] = {
+        "DQ01": n_nulls,
+        "DQ02": (n_exact_dups + n_conflict_dups) * 2,
+        "DQ03": n_negs,
+        "DQ04": n_orphans,
+        "DQ05": len(missing_indices),
+        "DQ06": n_stale_future,
+        "DQ07": n_outliers,
+        "DQ08": n_bad_ccy_status,
+        "DQ09": 1 if low_vol_day_idx >= 0 else 0,
+        "DQ10": 0,  # Reconciliation bridge: staging = promoted + quarantined (unexplained = 0.00)
+        "DQ11": dq11_expected,
+        "exact_duplicate_extra_rows": n_exact_dups,
+        "conflicting_duplicate_rows": n_conflict_dups * 2,
+    }
 
     def _batch_iterator() -> Iterable[list[tuple]]:
         batch: list[tuple] = []
-        global_idx = 0
-        null_cols = ("position_id", "as_of_date", "product_id", "counterparty_id", "exposure")
-        bad_ccys = ("ZZZ", "BTC", "XX", "US")
-        bad_statuses = ("PENDING_ERR", "UNKNOWN_STAT", "HOLD")
+        src_row_num = 1
+        latest_bdate_str = active_bdays[-1].isoformat()
 
+        def emit(row_9: tuple) -> None:
+            nonlocal src_row_num, batch
+            batch.append(row_9 + (load_id, src_row_num))
+            src_row_num += 1
+
+        # 1. Clean multi-day book
+        dup_candidates: list[tuple] = []
         for day_idx, bdate in enumerate(active_bdays):
             bdate_str = bdate.isoformat()
             d_fac = daily_factors[day_idx]
-            for slot in range(rows_per_day):
+            day_limit = int(rows_per_day * 0.74) if day_idx == low_vol_day_idx else rows_per_day
+            for slot in range(day_limit):
                 p_idx = slot_prod_idx[slot]
                 c_idx = slot_cpty_idx[slot]
                 pos_id = f"POS-{slot + 1:06d}"
@@ -195,75 +239,81 @@ def generate_positions_batches(
                 ccy = prod_ccys[p_idx]
                 stat = slot_status[slot]
 
-                jitter = 1.0 + rng.uniform(-0.025, 0.025)
+                jitter = 1.0 + rng.uniform(-0.015, 0.015)
                 exposure = round(prod_base[p_idx] * slot_scale[slot] * d_fac[p_idx] * jitter, 2)
-                market_value = round(exposure * rng.uniform(0.90, 1.15), 2)
-                notional = round(exposure * rng.uniform(1.10, 2.40), 2)
-                as_of_val: str | None = bdate_str
-                pos_val: str | None = pos_id
-                prod_val: str | None = prod_id
-                cpty_val: str | None = cpty_id
-                exp_val: float | None = exposure
+                market_value = round(exposure * rng.uniform(0.92, 1.12), 2)
+                notional = round(exposure * rng.uniform(1.15, 2.25), 2)
+                row = (pos_id, bdate_str, prod_id, cpty_id, notional, market_value, exposure, ccy, stat)
+                emit(row)
 
-                if global_idx in null_indices:
-                    col_to_null = null_cols[global_idx % len(null_cols)]
-                    if col_to_null == "position_id":
-                        pos_val = None
-                    elif col_to_null == "as_of_date":
-                        as_of_val = None
-                    elif col_to_null == "product_id":
-                        prod_val = None
-                    elif col_to_null == "counterparty_id":
-                        cpty_val = None
-                    else:
-                        exp_val = None
-                elif global_idx in neg_indices:
-                    kind = global_idx % 3
-                    if kind == 0:
-                        exp_val = -abs(exposure)
-                    elif kind == 1:
-                        notional = -abs(notional)
-                    else:
-                        market_value = -abs(market_value)
-                elif global_idx in orphan_indices:
-                    if global_idx % 2 == 0:
-                        prod_val = "PRD-999"
-                    else:
-                        cpty_val = "CP-999"
-                elif global_idx in outlier_indices:
-                    # 18x spike well above 3 standard deviations
-                    exp_val = round(exposure * 18.0, 2)
-                elif global_idx in bad_ccy_indices:
-                    ccy = bad_ccys[global_idx % len(bad_ccys)]
-                elif global_idx in bad_status_indices:
-                    stat = bad_statuses[global_idx % len(bad_statuses)]
-
-                row = (
-                    pos_val,
-                    as_of_val,
-                    prod_val,
-                    cpty_val,
-                    notional,
-                    market_value,
-                    exp_val,
-                    ccy,
-                    stat,
-                )
-                batch.append(row)
-
-                if global_idx in dup_indices:
-                    batch.append(row)
+                if (
+                    inject_issues
+                    and day_idx not in (0, num_days - 1, missing_fx_day_idx, low_vol_day_idx)
+                    and ccy != "CHF"
+                    and len(dup_candidates) < (n_exact_dups + n_conflict_dups)
+                    and slot % 17 == 0
+                ):
+                    dup_candidates.append(row)
 
                 if len(batch) >= batch_size:
                     yield batch
                     batch = []
 
-                global_idx += 1
+        # 2. Orthogonal injected anomalies (isolated IDs so each DQ rule hits exact count)
+        if inject_issues:
+            null_cols = ("position_id", "as_of_date", "product_id", "counterparty_id", "exposure")
+            for i in range(n_nulls):
+                vals: list = [f"POS-NULL-{i + 1:04d}", latest_bdate_str, "PRD-001", "CP-001", 200_000.0, 100_000.0, 100_000.0, "USD", "ACTIVE"]
+                col = null_cols[i % len(null_cols)]
+                idx_map = {"position_id": 0, "as_of_date": 1, "product_id": 2, "counterparty_id": 3, "exposure": 6}
+                vals[idx_map[col]] = None
+                emit(tuple(vals))
+
+            # Exact duplicates (copy existing valid rows) + Conflicting duplicates (distinct exposure)
+            for idx, orig in enumerate(dup_candidates[:n_exact_dups]):
+                emit(orig)
+            for idx in range(n_conflict_dups):
+                cid = f"POS-CDUP-{idx + 1:04d}"
+                emit((cid, latest_bdate_str, "PRD-001", "CP-001", 300_000.0, 150_000.0, 150_000.0, "USD", "ACTIVE"))
+                emit((cid, latest_bdate_str, "PRD-001", "CP-001", 300_000.0, 150_000.0, 185_000.0, "USD", "ACTIVE"))
+
+            # Negatives
+            for i in range(n_negs):
+                kind = i % 3
+                notional = -100_000.0 if kind == 1 else 250_000.0
+                mv = -50_000.0 if kind == 2 else 200_000.0
+                exp = -75_000.0 if kind == 0 else 200_000.0
+                emit((f"POS-NEG-{i + 1:04d}", latest_bdate_str, "PRD-001", "CP-001", notional, mv, exp, "USD", "ACTIVE"))
+
+            # Orphans (normal exposure so they don't trigger DQ07)
+            for i in range(n_orphans):
+                prod = "PRD-999" if i % 2 == 0 else "PRD-001"
+                cpty = "CP-999" if i % 2 == 1 else "CP-001"
+                emit((f"POS-ORP-{i + 1:04d}", latest_bdate_str, prod, cpty, 250_000.0, 200_000.0, 200_000.0, "USD", "ACTIVE"))
+
+            # Stale & future dates
+            stale_date = (ref_end - dt.timedelta(days=200)).isoformat()
+            future_date = (ref_end + dt.timedelta(days=10)).isoformat()
+            for i in range(n_stale_future):
+                dt_val = stale_date if i < 2 else future_date
+                emit((f"POS-DATE-{i + 1:04d}", dt_val, "PRD-001", "CP-001", 250_000.0, 200_000.0, 200_000.0, "USD", "ACTIVE"))
+
+            # Outliers (>3 std dev on PRD-001, unique position_id so no DoD recovery false-flag)
+            for i in range(n_outliers):
+                emit((f"POS-OUT-{i + 1:04d}", latest_bdate_str, "PRD-001", "CP-001", 10_000_000.0, 8_000_000.0, 8_000_000.0, "USD", "ACTIVE"))
+
+            # Invalid currency / status
+            bad_ccys = ("ZZZ", "BTC", "XX", "US")
+            bad_stats = ("PENDING_ERR", "UNKNOWN_STAT", "HOLD", "BAD")
+            for i in range(n_bad_ccy_status):
+                ccy = bad_ccys[i % len(bad_ccys)] if i < 8 else "USD"
+                stat = bad_stats[i % len(bad_stats)] if i >= 8 else "ACTIVE"
+                emit((f"POS-DOM-{i + 1:04d}", latest_bdate_str, "PRD-001", "CP-001", 250_000.0, 200_000.0, 200_000.0, ccy, stat))
 
         if batch:
             yield batch
 
-    return risk_limit_rows, _batch_iterator()
+    return risk_limit_rows, fx_rate_rows, manifest, _batch_iterator()
 
 
 def load_sample_data_to_db(
@@ -272,13 +322,14 @@ def load_sample_data_to_db(
     end_date: dt.date | None = None,
     seed: int = 42,
     inject_issues: bool = True,
+    manifest_path: Path | None = None,
 ) -> dict[str, int]:
-    """Populate dimension tables, risk_limits, and stg_positions inside `conn`."""
+    """Populate dimensions, FX rates, risk_limits, load_runs, and stg_positions."""
     cur = conn.cursor()
-
-    # Clear target tables cleanly in FK-safe order
+    cur.execute("DELETE FROM quarantine_positions;")
     cur.execute("DELETE FROM fact_positions;")
     cur.execute("DELETE FROM stg_positions;")
+    cur.execute("DELETE FROM fx_rates;")
     cur.execute("DELETE FROM risk_limits;")
     cur.execute("DELETE FROM dim_product;")
     cur.execute("DELETE FROM dim_counterparty;")
@@ -292,33 +343,53 @@ def load_sample_data_to_db(
         COUNTERPARTIES,
     )
 
-    risk_limit_rows, batches = generate_positions_batches(
+    load_id = f"DEMO-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    risk_limit_rows, fx_rate_rows, manifest, batches = generate_positions_batches(
         target_rows=target_rows,
         end_date=end_date,
         seed=seed,
         inject_issues=inject_issues,
+        load_id=load_id,
     )
     cur.executemany(
         "INSERT INTO risk_limits (product_id, limit_amount) VALUES (?, ?);",
         risk_limit_rows,
     )
+    cur.executemany(
+        "INSERT INTO fx_rates (as_of_date, from_currency, to_currency, rate) VALUES (?, ?, ?, ?);",
+        fx_rate_rows,
+    )
 
     inserted = 0
     insert_sql = (
         "INSERT INTO stg_positions "
-        "(position_id, as_of_date, product_id, counterparty_id, notional, market_value, exposure, currency, status) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);"
+        "(position_id, as_of_date, product_id, counterparty_id, notional, market_value, exposure, currency, status, load_id, source_row_number) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"
     )
     for batch in batches:
         cur.executemany(insert_sql, batch)
         inserted += len(batch)
 
+    loaded_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cur.execute(
+        """
+        INSERT INTO load_runs (load_id, file_name, dataset_type, sha256, row_count, as_of_date_scope, loaded_by, loaded_at)
+        VALUES (?, ?, 'demo', ?, ?, '60_business_days', 'synthetic_generator', ?);
+        """,
+        (load_id, f"synthetic_{target_rows}.gen", f"seed_{seed}_rows_{target_rows}_issues_{inject_issues}", inserted, loaded_at),
+    )
     conn.commit()
+
+    if manifest_path is not None:
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
     return {
         "products": len(PRODUCTS),
         "counterparties": len(COUNTERPARTIES),
         "risk_limits": len(risk_limit_rows),
+        "fx_rates": len(fx_rate_rows),
         "staging_rows": inserted,
+        "manifest": manifest,
     }
 
 
@@ -339,6 +410,11 @@ def main() -> None:
         action="store_true",
         help="Generate clean data without deliberate DQ anomalies.",
     )
+    parser.add_argument(
+        "--manifest",
+        default="injected_issues.json",
+        help="Output path for injected_issues.json manifest.",
+    )
     args = parser.parse_args()
 
     schema_path = Path(__file__).resolve().parent / "sql" / "01_schema.sql"
@@ -350,10 +426,12 @@ def main() -> None:
             target_rows=args.rows,
             seed=args.seed,
             inject_issues=not args.clean,
+            manifest_path=Path(args.manifest),
         )
         print(
             f"Loaded {stats['staging_rows']:,} staging rows, "
-            f"{stats['products']} products, {stats['counterparties']} counterparties into {args.db}."
+            f"{stats['fx_rates']:,} FX rates, {stats['products']} products into {args.db}. "
+            f"Manifest written to {args.manifest}."
         )
     finally:
         conn.close()

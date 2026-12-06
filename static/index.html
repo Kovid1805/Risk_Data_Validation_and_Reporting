@@ -1,0 +1,984 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Risk Data Validation &amp; Reporting — RiskOps Terminal</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation & Scenario Rail -->
+    <aside class="nav-rail" aria-label="Primary Navigation and Filters">
+      <div class="rail-brand">
+        <div class="svg-logo" aria-hidden="true">
+          <svg viewBox="0 0 36 36" fill="none">
+            <path d="M18 3L31 9V18.5C31 25.8 25.5 31.8 18 33.5C10.5 31.8 5 25.8 5 18.5V9L18 3Z" stroke="#14b8a6" stroke-width="2" fill="rgba(20,184,166,0.10)"/>
+            <path d="M9.5 19.5H13.5L16 13.5L19.5 23.5L22.5 17H26.5" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">Risk Data Validation</div>
+          <div class="brand-tag">SQL-First QA &amp; Reporting</div>
+        </div>
+      </div>
+
+      <nav class="rail-nav" role="tablist" aria-label="Views">
+        <button class="rail-link active" data-tab="overview" role="tab" aria-selected="true">
+          <svg viewBox="0 0 20 20" fill="none"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="11" width="6.5" height="6.5" rx="1" stroke="currentColor" stroke-width="1.5"/></svg>
+          <span>Executive Pulse</span>
+        </button>
+        <button class="rail-link" data-tab="dq" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5L16.5 5.5V10.5C16.5 14.3 13.7 17.2 10 18C6.3 17.2 3.5 14.3 3.5 10.5V5.5L10 2.5Z" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 10.2L9.3 12L12.8 8.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>QA Gate &amp; Audit</span>
+          <span id="tab-dq-pill" class="rail-badge">0</span>
+        </button>
+        <button class="rail-link" data-tab="exposure" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M3 14.5L7.5 9.5L11.5 12L17 5.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 17H17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>Product &amp; DoD Matrix</span>
+        </button>
+        <button class="rail-link" data-tab="limits" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M4 16V10M10 16V5M16 16V8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span>Limits &amp; Counterparties</span>
+          <span id="tab-limit-pill" class="rail-badge">0</span>
+        </button>
+        <button class="rail-link" data-tab="admin" role="tab" aria-selected="false">
+          <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="3" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.5V4.5M10 15.5V17.5M2.5 10H4.5M15.5 10H17.5M4.7 4.7L6.1 6.1M13.9 13.9L15.3 15.3M15.3 4.7L13.9 6.1M6.1 13.9L4.7 15.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <span>Rules &amp; Admin</span>
+        </button>
+      </nav>
+
+      <div class="rail-divider"></div>
+
+      <!-- Docked Customer Controls -->
+      <section class="rail-controls" aria-label="Interactive Controls">
+        <div class="rail-section-title">Scenario &amp; Slice</div>
+
+        <label class="rail-field">
+          <span>Reporting Date</span>
+          <select id="select-date" class="term-input"></select>
+        </label>
+
+        <div class="rail-field">
+          <span>Asset Class Focus</span>
+          <div id="asset-class-pills" class="chip-grid" role="group" aria-label="Asset Class Filter">
+            <button class="chip active" data-ac="ALL">All Books</button>
+            <button class="chip" data-ac="Equities">Equities</button>
+            <button class="chip" data-ac="Fixed Income">Fixed Inc.</button>
+            <button class="chip" data-ac="FX">FX</button>
+            <button class="chip" data-ac="Commodities">Commod.</button>
+          </div>
+        </div>
+
+        <div class="rail-field">
+          <div class="threshold-head">
+            <span>DoD Move Alert</span>
+            <strong id="threshold-value" class="mono accent-teal">10.0%</strong>
+          </div>
+          <input id="threshold-slider" type="range" min="1" max="30" step="0.5" value="10" />
+          <div id="threshold-presets" class="preset-row">
+            <button class="preset active" data-th="5">5%</button>
+            <button class="preset active" data-th="10">10%</button>
+            <button class="preset" data-th="15">15%</button>
+            <button class="preset" data-th="20">20%</button>
+          </div>
+        </div>
+      </section>
+
+      <div class="rail-footer">
+        <button id="btn-open-upload-modal" class="btn-term btn-teal full-w">
+          <span>&#8679;</span> Upload CSV / XLSX
+        </button>
+        <button id="btn-scan-inbox" class="btn-term btn-outline full-w">
+          <span>&#128194;</span> Scan inbox/ &amp; Validate
+        </button>
+        <button id="btn-open-demo-modal" class="btn-term btn-subtle full-w hidden">
+          <span>&#9654;</span> Demo Generator
+        </button>
+        <div class="dropdown full-w">
+          <button id="btn-export-menu" class="btn-term btn-outline full-w">
+            <span>&#8681;</span> Download Reports &#9662;
+          </button>
+          <div id="export-dropdown" class="dropdown-menu hidden">
+            <a href="/api/export/risk_report.xlsx" download>Excel Workbook (risk_report.xlsx)</a>
+            <div class="dropdown-sep"></div>
+            <a href="/api/export/summary.csv" download>summary.csv</a>
+            <a href="/api/export/dq_results.csv" download>dq_results.csv</a>
+            <a href="/api/export/reconciliation_bridge.csv" download>reconciliation_bridge.csv</a>
+            <a href="/api/export/exposure_by_product_day.csv" download>exposure_by_product_day.csv</a>
+            <a href="/api/export/dod_change.csv" download>dod_change.csv</a>
+            <a href="/api/export/top_movers.csv" download>top_movers.csv</a>
+            <a href="/api/export/limit_utilization.csv" download>limit_utilization.csv</a>
+            <a href="/api/export/concentration.csv" download>concentration.csv</a>
+            <a href="/api/export/top_10_counterparties.csv" download>top_10_counterparties.csv</a>
+            <a href="/api/export/rolling_exposure.csv" download>rolling_exposure.csv</a>
+            <a href="/api/export/exposure_by_assetclass_currency.csv" download>exposure_by_assetclass_currency.csv</a>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Column -->
+    <div class="main-col">
+      <!-- Slim Top Telemetry Strip -->
+      <header class="telemetry-bar">
+        <div class="telemetry-left">
+          <span id="page-title" class="telemetry-title">Executive Pulse</span>
+          <span class="telemetry-sep">/</span>
+          <span class="selected-date-lbl mono muted-lbl">--</span>
+        </div>
+        <div class="telemetry-right">
+          <span id="user-role-badge" class="tag info hidden">--</span>
+          <span id="publish-pill" class="tag neutral">DRAFT</span>
+          <div id="gate-pill" class="gate-pill">
+            <span class="pulse-dot"></span>
+            <span id="gate-pill-text">CHECKING...</span>
+          </div>
+          <span class="telemetry-sep">&middot;</span>
+          <span id="active-run-badge" class="mono muted-lbl">--</span>
+          <button id="btn-open-publish" class="btn-term btn-teal btn-xs" type="button">Publish</button>
+          <button id="btn-guide-toggle" class="btn-term btn-subtle btn-xs" type="button">Metric Guide</button>
+          <button id="btn-logout" class="btn-term btn-outline btn-xs hidden" type="button">Sign Out</button>
+        </div>
+      </header>
+
+      <!-- Collapsible Customer Metric Guide -->
+      <div id="metric-guide-bar" class="guide-drawer hidden">
+        <div><strong>Data Quality Gate:</strong> Critical checks (nulls, duplicates, negatives, orphans, invalid codes, reconciliation) block promotion of defective records; clean rows proceed to reporting.</div>
+        <div><strong>DoD Alert Threshold:</strong> Adjust the slider on the left rail to re-evaluate which products breach your daily move tolerance in SQL.</div>
+        <div><strong>Limit Governance:</strong> OK (&le;80% of approved limit), WARNING (&gt;80% to 100%), BREACH (&gt;100%).</div>
+      </div>
+
+      <!-- Synthetic Demo Data Notice (only visible when DEMO_MODE=true or synthetic data is loaded) -->
+      <div id="demo-mode-banner" class="demo-banner hidden">
+        <strong>Synthetic demo data</strong>
+        <span>Displayed positions are synthetically generated for QA demonstration. Upload real CSV/XLSX feeds to replace with production books.</span>
+      </div>
+
+      <!-- Plain-English Operational Callout -->
+      <div id="status-banner" class="callout-strip">
+        <div class="callout-copy">
+          <strong id="banner-title">Loading SQL pipeline summary...</strong>
+          <span id="banner-subtitle"></span>
+        </div>
+        <button id="btn-jump-dq" class="btn-term btn-subtle btn-xs">Inspect DQ Evidence &rarr;</button>
+      </div>
+
+      <main class="workspace-body">
+        <!-- VIEW 1: EXECUTIVE PULSE -->
+        <section id="tab-overview" class="tab-panel active">
+          <!-- Hero Split: Donut Allocation + 4 Bento Metric Tiles -->
+          <div class="hero-grid">
+            <article class="panel donut-panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Exposure Mix</h2>
+                  <p class="panel-sub">Share by asset class (<span class="selected-date-lbl">--</span>)</p>
+                </div>
+                <span id="kpi-dod-badge" class="tag neutral">--</span>
+              </div>
+              <div id="asset-donut-wrap" class="donut-layout"></div>
+            </article>
+
+            <div class="bento-2x2">
+              <article class="bento-card">
+                <div class="bento-head">
+                  <span>Data Quality Gate</span>
+                  <span id="kpi-dq-badge" class="tag neutral">--</span>
+                </div>
+                <div id="kpi-dq-counts" class="bento-val">0 / 10</div>
+                <div class="mini-meter" id="dq-meter"></div>
+                <div id="kpi-dq-sub" class="bento-foot">Checks passed</div>
+              </article>
+
+              <article class="bento-card">
+                <div class="bento-head">
+                  <span>Clean Promotion</span>
+                  <span id="kpi-clean-rate" class="tag ok">--</span>
+                </div>
+                <div id="kpi-promoted" class="bento-val">0</div>
+                <div class="mini-meter" id="promo-meter"></div>
+                <div id="kpi-quarantined" class="bento-foot">0 quarantined from staging</div>
+              </article>
+
+              <article class="bento-card">
+                <div class="bento-head">
+                  <span>Limit Governance</span>
+                  <span id="kpi-limit-badge" class="tag neutral">--</span>
+                </div>
+                <div id="kpi-limit-counts" class="bento-val">0 Breaches</div>
+                <div class="mini-meter" id="limit-meter"></div>
+                <div id="kpi-limit-sub" class="bento-foot">Across monitored products</div>
+              </article>
+
+              <article class="bento-card">
+                <div class="bento-head">
+                  <span>Top Counterparty</span>
+                  <span class="tag info">Concentration</span>
+                </div>
+                <div id="kpi-top-cpty-share" class="bento-val">0.00%</div>
+                <div class="mini-meter" id="cpty-meter"></div>
+                <div id="kpi-top-cpty-name" class="bento-foot">--</div>
+              </article>
+            </div>
+          </div>
+
+          <!-- Wide Trend Corridor -->
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>60-Day Exposure &amp; 5-Day Rolling Corridor</h2>
+                <p class="panel-sub">Hover any date for exact daily exposure, 5-day rolling average, and 5-day rolling peak.</p>
+              </div>
+              <select id="trend-product-select" class="term-input compact-sel">
+                <option value="PORTFOLIO">All Filtered Portfolio</option>
+              </select>
+            </div>
+            <div id="trend-chart-wrap" class="chart-area"></div>
+          </article>
+
+          <!-- Bottom Trio: Diverging Movers + Currency Matrix + Limit Watchlist -->
+          <div class="trio-grid">
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Top 5 DoD Movers</h2>
+                  <p class="panel-sub">Diverging moves on <span class="selected-date-lbl">--</span></p>
+                </div>
+              </div>
+              <div id="top-movers-list" class="diverging-list"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Limit Watchlist</h2>
+                  <p class="panel-sub">Highest utilization (80% / 100% markers)</p>
+                </div>
+                <button class="btn-term btn-subtle btn-xs" id="btn-view-all-limits">All Limits &rarr;</button>
+              </div>
+              <div id="overview-limits-bars" class="watch-list"></div>
+            </article>
+          </div>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Asset Class &times; Settlement Currency Matrix</h2>
+                <p class="panel-sub">Latest exposure distribution across major currencies.</p>
+              </div>
+            </div>
+            <div class="table-box">
+              <table class="term-table" id="matrix-table">
+                <thead>
+                  <tr>
+                    <th>Asset Class</th>
+                    <th class="num">Positions</th>
+                    <th class="num">USD</th>
+                    <th class="num">EUR</th>
+                    <th class="num">GBP</th>
+                    <th class="num">JPY</th>
+                    <th class="num">CHF / Other</th>
+                    <th class="num">Total Exposure</th>
+                    <th class="num">Share %</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+
+          <!-- Compare Any Two Dates -->
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Compare Any Two Reporting Dates</h2>
+                <p class="panel-sub">Side-by-side SQL exposure diff across any two business dates.</p>
+              </div>
+              <div class="toolbar-inline">
+                <label class="inline-field muted-lbl">Date A <select id="compare-date-a" class="term-input compact-sel"></select></label>
+                <label class="inline-field muted-lbl">Date B <select id="compare-date-b" class="term-input compact-sel"></select></label>
+                <button id="btn-run-compare" class="btn-term btn-teal btn-xs" type="button">Compare</button>
+              </div>
+            </div>
+            <div id="compare-summary" class="muted-lbl"></div>
+            <div class="table-box">
+              <table class="term-table" id="compare-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Asset Class</th>
+                    <th class="num">Exp Date A</th>
+                    <th class="num">Exp Date B</th>
+                    <th class="num">Diff</th>
+                    <th class="num">Diff %</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 2: QA GATE & AUDIT -->
+        <section id="tab-dq" class="tab-panel">
+          <!-- 10-Tile Quick DQ Health Strip -->
+          <div id="dq-health-strip" class="dq-strip"></div>
+
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>SQL Data Quality Scorecard (DQ01–DQ11)</h2>
+                <p class="panel-sub">Click any check row (or tile above) to open the live SQL offending-rows inspector drawer.</p>
+              </div>
+              <div class="inline-field">
+                <label for="select-run-history" class="muted-lbl">Audit Run:</label>
+                <select id="select-run-history" class="term-input compact-sel"></select>
+              </div>
+            </div>
+            <div class="table-box">
+              <table class="term-table interactive" id="dq-table">
+                <thead>
+                  <tr>
+                    <th>Check</th>
+                    <th>Rule Description</th>
+                    <th>Severity</th>
+                    <th>Status</th>
+                    <th>Exception</th>
+                    <th class="num">Failed Rows</th>
+                    <th>Audit Evidence &amp; Impact</th>
+                    <th>Inspect</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+
+          <!-- 30-Day DQ Pass Rate History & Per-Check Failure Trends -->
+          <div class="split-2">
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>30-Day DQ Pass Rate History</h2>
+                  <p class="panel-sub">Pass rate % across pipeline runs with config version.</p>
+                </div>
+              </div>
+              <div id="dq-history-chart" class="chart-area small-chart"></div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Per-Check Failure Trends (30 Days)</h2>
+                  <p class="panel-sub">Historical failure rate &amp; average failed rows per rule.</p>
+                </div>
+              </div>
+              <div class="table-box">
+                <table class="term-table" id="dq-trends-table">
+                  <thead>
+                    <tr>
+                      <th>Check</th>
+                      <th class="num">Runs</th>
+                      <th class="num">Fail Runs</th>
+                      <th class="num">Avg Failed</th>
+                      <th class="num">Pass %</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+
+          <!-- Reconciliation Bridge + File Load Lineage -->
+          <div class="split-2">
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Reconciliation Bridge (Staging = Promoted + Quarantined)</h2>
+                  <p class="panel-sub">Every rejected staging row is routed to quarantine_positions with a reason_code (unexplained = 0.00).</p>
+                </div>
+              </div>
+              <div class="table-box">
+                <table class="term-table" id="bridge-table">
+                  <thead>
+                    <tr>
+                      <th>Bridge Step</th>
+                      <th>Reason Code</th>
+                      <th class="num">Rows</th>
+                      <th class="num">Native Exposure</th>
+                      <th class="num">Base Exposure</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Ingestion Lineage (load_runs)</h2>
+                  <p class="panel-sub">Idempotent file loads tracked by SHA-256 hash and source row numbers.</p>
+                </div>
+              </div>
+              <div class="table-box">
+                <table class="term-table" id="loads-table">
+                  <thead>
+                    <tr>
+                      <th>Dataset</th>
+                      <th>File</th>
+                      <th class="num">Rows</th>
+                      <th>Loaded By</th>
+                      <th>SHA-256</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+
+          <!-- Optional Counterparty Limits -->
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Counterparty Risk Limit Utilization</h2>
+                <p class="panel-sub">Optional effective-dated counterparty exposure limits (configure in Rules &amp; Admin).</p>
+              </div>
+            </div>
+            <div class="table-box">
+              <table class="term-table" id="cpty-limits-table">
+                <thead>
+                  <tr>
+                    <th>Counterparty</th>
+                    <th>Rating / Country</th>
+                    <th>Effective</th>
+                    <th class="num">Exposure</th>
+                    <th class="num">Limit</th>
+                    <th class="num">Util %</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 5: RULES & ADMIN -->
+        <section id="tab-admin" class="tab-panel">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>DQ Rules Configuration <span id="admin-cfg-ver" class="tag info">v1</span></h2>
+                <p class="panel-sub">Enable/disable checks, adjust severities or numeric thresholds. Changes bump config_version on future runs.</p>
+              </div>
+            </div>
+            <div class="table-box">
+              <table class="term-table" id="admin-rules-table">
+                <thead>
+                  <tr>
+                    <th>Rule</th>
+                    <th>Name</th>
+                    <th>Enabled</th>
+                    <th>Severity</th>
+                    <th>Threshold</th>
+                    <th>Save</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+
+          <div class="split-2">
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Per-Product DoD Threshold Overrides</h2>
+                  <p class="panel-sub">Override global DoD alert % per product in SQL.</p>
+                </div>
+              </div>
+              <form id="prod-threshold-form" class="toolbar-inline">
+                <select id="admin-prod-th-id" class="term-input compact-sel"></select>
+                <input id="admin-prod-th-val" type="number" step="0.5" min="0" value="10" class="term-input compact-sel" style="width:90px;" />
+                <button type="submit" class="btn-term btn-teal btn-xs">Save Override</button>
+              </form>
+              <div class="table-box">
+                <table class="term-table" id="admin-prod-th-table">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>Asset Class</th>
+                      <th class="num">Custom DoD %</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Effective-Dated Risk Limits</h2>
+                  <p class="panel-sub">Add/update Product or Counterparty limits with effective_from / effective_to.</p>
+                </div>
+              </div>
+              <form id="admin-limit-form" class="toolbar-inline">
+                <select id="admin-lim-scope" class="term-input compact-sel">
+                  <option value="product">Product Limit</option>
+                  <option value="counterparty">Counterparty Limit</option>
+                </select>
+                <select id="admin-lim-entity" class="term-input compact-sel"></select>
+                <input id="admin-lim-amount" type="number" min="1" step="1000" placeholder="Limit USD" class="term-input compact-sel" style="width:120px;" required />
+                <input id="admin-lim-from" type="date" value="1900-01-01" class="term-input compact-sel" required />
+                <input id="admin-lim-to" type="date" class="term-input compact-sel" />
+                <button type="submit" class="btn-term btn-teal btn-xs">Save Limit</button>
+              </form>
+              <div class="table-box">
+                <table class="term-table" id="admin-limits-table">
+                  <thead>
+                    <tr>
+                      <th>Scope</th>
+                      <th>Entity</th>
+                      <th class="num">Limit</th>
+                      <th>Effective From</th>
+                      <th>Effective To</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 3: PRODUCT & DOD MATRIX -->
+        <section id="tab-exposure" class="tab-panel">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Product Exposure, 15-Day Sparklines &amp; DoD Analytics</h2>
+                <p class="panel-sub">Click any product row to open its full 60-day history &amp; rolling stats in the side inspector.</p>
+              </div>
+              <div class="toolbar-inline">
+                <input id="exposure-search" type="search" class="term-input" placeholder="Search product or asset class..." />
+                <div id="move-status-filter" class="preset-row">
+                  <button class="preset active" data-ms="ALL">All</button>
+                  <button class="preset" data-ms="ALERT">Alert</button>
+                  <button class="preset" data-ms="OK">OK</button>
+                </div>
+              </div>
+            </div>
+            <div class="table-box tall">
+              <table class="term-table interactive" id="dod-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Asset Class</th>
+                    <th>CCY</th>
+                    <th>15D Trend</th>
+                    <th class="num">Current Exposure</th>
+                    <th class="num">Prior Exposure</th>
+                    <th class="num">DoD Abs</th>
+                    <th class="num">DoD %</th>
+                    <th class="num">5D Avg</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+
+          <!-- Compare Any Two Dates -->
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Compare Any Two Reporting Dates</h2>
+                <p class="panel-sub">Side-by-side SQL exposure diff across any two business dates.</p>
+              </div>
+              <div class="toolbar-inline">
+                <label class="inline-field muted-lbl">Date A <select id="compare-date-a" class="term-input compact-sel"></select></label>
+                <label class="inline-field muted-lbl">Date B <select id="compare-date-b" class="term-input compact-sel"></select></label>
+                <button id="btn-run-compare" class="btn-term btn-teal btn-xs" type="button">Compare</button>
+              </div>
+            </div>
+            <div id="compare-summary" class="muted-lbl"></div>
+            <div class="table-box">
+              <table class="term-table" id="compare-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Asset Class</th>
+                    <th class="num">Exp Date A</th>
+                    <th class="num">Exp Date B</th>
+                    <th class="num">Diff</th>
+                    <th class="num">Diff %</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 4: LIMITS & COUNTERPARTIES -->
+        <section id="tab-limits" class="tab-panel">
+          <div class="split-2">
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Product Risk Limit Utilization</h2>
+                  <p class="panel-sub">OK (&le;80%), WARNING (&gt;80%–100%), BREACH (&gt;100%).</p>
+                </div>
+                <div id="limit-status-filter" class="preset-row">
+                  <button class="preset active" data-ls="ALL">All</button>
+                  <button class="preset" data-ls="BREACH">Breach</button>
+                  <button class="preset" data-ls="WARNING">Warning</button>
+                  <button class="preset" data-ls="OK">OK</button>
+                </div>
+              </div>
+              <div class="table-box tall">
+                <table class="term-table" id="limits-table">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th class="num">Exposure</th>
+                      <th class="num">Limit</th>
+                      <th class="num">Headroom</th>
+                      <th>Utilization Gauge</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Concentration Pareto</h2>
+                  <p class="panel-sub">Top 10 share bars + cumulative % curve on <span class="selected-date-lbl">--</span>.</p>
+                </div>
+                <div id="conc-dim-toggle" class="preset-row">
+                  <button class="preset active" data-dim="COUNTERPARTY">Counterparties</button>
+                  <button class="preset" data-dim="PRODUCT">Products</button>
+                </div>
+              </div>
+              <div id="conc-chart-wrap" class="chart-area small-chart"></div>
+              <div class="table-box">
+                <table class="term-table" id="conc-table">
+                  <thead>
+                    <tr>
+                      <th class="num">#</th>
+                      <th>Entity</th>
+                      <th>Rating / Class</th>
+                      <th class="num">Exposure</th>
+                      <th class="num">Share %</th>
+                      <th>Top 10</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+
+          <!-- Optional Counterparty Limits -->
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Counterparty Risk Limit Utilization</h2>
+                <p class="panel-sub">Optional effective-dated counterparty exposure limits (configure in Rules &amp; Admin).</p>
+              </div>
+            </div>
+            <div class="table-box">
+              <table class="term-table" id="cpty-limits-table">
+                <thead>
+                  <tr>
+                    <th>Counterparty</th>
+                    <th>Rating / Country</th>
+                    <th>Effective</th>
+                    <th class="num">Exposure</th>
+                    <th class="num">Limit</th>
+                    <th class="num">Util %</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 5: RULES & ADMIN -->
+        <section id="tab-admin" class="tab-panel">
+          <article class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>DQ Rules Configuration <span id="admin-cfg-ver" class="tag info">v1</span></h2>
+                <p class="panel-sub">Enable/disable checks, adjust severities or numeric thresholds. Changes bump config_version on future runs.</p>
+              </div>
+            </div>
+            <div class="table-box">
+              <table class="term-table" id="admin-rules-table">
+                <thead>
+                  <tr>
+                    <th>Rule</th>
+                    <th>Name</th>
+                    <th>Enabled</th>
+                    <th>Severity</th>
+                    <th>Threshold</th>
+                    <th>Save</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </article>
+
+          <div class="split-2">
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Per-Product DoD Threshold Overrides</h2>
+                  <p class="panel-sub">Override global DoD alert % per product in SQL.</p>
+                </div>
+              </div>
+              <form id="prod-threshold-form" class="toolbar-inline">
+                <select id="admin-prod-th-id" class="term-input compact-sel"></select>
+                <input id="admin-prod-th-val" type="number" step="0.5" min="0" value="10" class="term-input compact-sel" style="width:90px;" />
+                <button type="submit" class="btn-term btn-teal btn-xs">Save Override</button>
+              </form>
+              <div class="table-box">
+                <table class="term-table" id="admin-prod-th-table">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th>Asset Class</th>
+                      <th class="num">Custom DoD %</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Effective-Dated Risk Limits</h2>
+                  <p class="panel-sub">Add/update Product or Counterparty limits with effective_from / effective_to.</p>
+                </div>
+              </div>
+              <form id="admin-limit-form" class="toolbar-inline">
+                <select id="admin-lim-scope" class="term-input compact-sel">
+                  <option value="product">Product Limit</option>
+                  <option value="counterparty">Counterparty Limit</option>
+                </select>
+                <select id="admin-lim-entity" class="term-input compact-sel"></select>
+                <input id="admin-lim-amount" type="number" min="1" step="1000" placeholder="Limit USD" class="term-input compact-sel" style="width:120px;" required />
+                <input id="admin-lim-from" type="date" value="1900-01-01" class="term-input compact-sel" required />
+                <input id="admin-lim-to" type="date" class="term-input compact-sel" />
+                <button type="submit" class="btn-term btn-teal btn-xs">Save Limit</button>
+              </form>
+              <div class="table-box">
+                <table class="term-table" id="admin-limits-table">
+                  <thead>
+                    <tr>
+                      <th>Scope</th>
+                      <th>Entity</th>
+                      <th class="num">Limit</th>
+                      <th>Effective From</th>
+                      <th>Effective To</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Right Slide-Over Inspector Drawer (DQ Offending Rows OR Product Trend) -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="inspector-drawer" class="inspector-drawer hidden" aria-label="Inspector Drawer">
+    <div class="drawer-head">
+      <div>
+        <div id="drawer-kicker" class="drawer-kicker">INSPECTOR</div>
+        <h2 id="drawer-title">Details</h2>
+        <p id="drawer-subtitle" class="panel-sub"></p>
+      </div>
+      <div class="drawer-actions">
+        <button id="btn-toggle-sql" class="btn-term btn-subtle btn-xs hidden">View SQL</button>
+        <button id="btn-close-drawer" class="btn-term btn-subtle btn-xs">&times; Close</button>
+      </div>
+    </div>
+    <pre id="drawer-sql" class="sql-box hidden"></pre>
+    <div id="drawer-exception-box" class="exc-box hidden"></div>
+    <div id="drawer-pagination" class="toolbar-inline hidden" style="justify-content:space-between;">
+      <span id="drawer-page-info" class="mono muted-lbl">Page 1 / 1</span>
+      <div class="preset-row">
+        <button id="btn-drawer-prev" class="btn-term btn-outline btn-xs" type="button">&larr; Prev</button>
+        <button id="btn-drawer-next" class="btn-term btn-outline btn-xs" type="button">Next &rarr;</button>
+      </div>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <!-- Sign-In Modal -->
+  <div id="login-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="login-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="login-title">Sign In &mdash; RiskOps Terminal</h2>
+      </div>
+      <p class="panel-sub" style="margin: 8px 0 14px;">
+        Role-based access: Viewer (read-only), Analyst (upload/validate/exceptions), Admin (rules/limits/waiver publish).
+      </p>
+      <form id="login-form" class="modal-form">
+        <label class="rail-field">
+          <span>Username</span>
+          <input id="login-username" type="text" class="term-input" placeholder="admin / analyst / viewer" required />
+        </label>
+        <label class="rail-field">
+          <span>Password</span>
+          <input id="login-password" type="password" class="term-input" required />
+        </label>
+        <div id="login-feedback" class="upload-feedback is-err hidden"></div>
+        <div class="modal-foot">
+          <button type="submit" id="btn-login-submit" class="btn-term btn-teal full-w">Sign In</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Publish Gate Modal -->
+  <div id="publish-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pub-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="pub-modal-title">Publish Gate Approval</h2>
+        <button id="btn-close-pub" class="btn-term btn-subtle btn-xs">&times;</button>
+      </div>
+      <p id="pub-modal-desc" class="panel-sub" style="margin: 8px 0 14px;"></p>
+      <form id="publish-form" class="modal-form">
+        <label class="rail-field">
+          <span>Approver Name</span>
+          <input id="pub-approver" type="text" value="admin" class="term-input" required />
+        </label>
+        <label class="rail-field">
+          <span>Approver Role</span>
+          <select id="pub-role" class="term-input">
+            <option value="Admin">Admin</option>
+            <option value="Analyst">Analyst</option>
+          </select>
+        </label>
+        <label class="rail-field">
+          <span>Approval / Waiver Reason (required if CRITICAL failed)</span>
+          <input id="pub-reason" type="text" placeholder="e.g. Upstream fix scheduled; quarantined exposure isolated" class="term-input" />
+        </label>
+        <div id="pub-feedback" class="upload-feedback hidden"></div>
+        <div class="modal-foot">
+          <button type="button" id="btn-cancel-pub" class="btn-term btn-outline">Cancel</button>
+          <button type="submit" id="btn-submit-pub" class="btn-term btn-teal">Confirm Publish</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Upload Dataset Modal -->
+  <div id="upload-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="upload-modal-title">Upload Real Feed (CSV / XLSX)</h2>
+        <button id="btn-close-upload" class="btn-term btn-subtle btn-xs">&times;</button>
+      </div>
+      <p class="panel-sub" style="margin: 8px 0 12px;">
+        Columns are mapped via <code>mapping.yaml</code>. Missing required columns are rejected before ingestion.
+      </p>
+      <div class="template-links">
+        <span class="muted-lbl">Templates:</span>
+        <a href="/api/templates/positions.csv" download>positions.csv</a>
+        <a href="/api/templates/products.csv" download>products.csv</a>
+        <a href="/api/templates/counterparties.csv" download>counterparties.csv</a>
+        <a href="/api/templates/risk_limits.csv" download>risk_limits.csv</a>
+        <a href="/api/templates/fx_rates.csv" download>fx_rates.csv</a>
+      </div>
+      <form id="upload-form" class="modal-form">
+        <label class="rail-field">
+          <span>Dataset Type</span>
+          <select id="upload-dataset-type" class="term-input">
+            <option value="positions">Positions (stg_positions)</option>
+            <option value="products">Products (dim_product)</option>
+            <option value="counterparties">Counterparties (dim_counterparty)</option>
+            <option value="risk_limits">Risk Limits (risk_limits)</option>
+            <option value="fx_rates">FX Rates (fx_rates)</option>
+          </select>
+        </label>
+        <label class="rail-field">
+          <span>CSV or XLSX File</span>
+          <input id="upload-file-input" type="file" accept=".csv,.xlsx,.xlsm" class="term-input" required />
+        </label>
+        <label class="rail-field" style="flex-direction:row;align-items:center;gap:8px;">
+          <input id="upload-run-after" type="checkbox" checked />
+          <span>Run SQL DQ validation &amp; refresh reports immediately</span>
+        </label>
+        <div id="upload-feedback" class="upload-feedback hidden"></div>
+        <div class="modal-foot">
+          <button type="button" id="btn-cancel-upload" class="btn-term btn-outline">Cancel</button>
+          <button type="submit" id="btn-submit-upload" class="btn-term btn-teal">Upload &amp; Ingest</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Demo Generator Modal (only active when DEMO_MODE=true) -->
+  <div id="run-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-title">Demo Data Generator (DEMO_MODE)</h2>
+        <button id="btn-close-modal" class="btn-term btn-subtle btn-xs">&times;</button>
+      </div>
+      <p class="panel-sub" style="margin: 8px 0 16px;">
+        Generate synthetic books with deterministic DQ defects (or clean feed) for testing.
+      </p>
+      <form id="run-pipeline-form" class="modal-form">
+        <label class="rail-field">
+          <span>Synthetic Scenario</span>
+          <select id="modal-scenario" class="term-input">
+            <option value="dirty">QA Anomaly Feed (Injected Defects)</option>
+            <option value="clean">Clean Synthetic Feed</option>
+          </select>
+        </label>
+        <label class="rail-field">
+          <span>Row Volume</span>
+          <select id="modal-rows" class="term-input">
+            <option value="10000">10,000 rows</option>
+            <option value="100000" selected>100,000 rows</option>
+          </select>
+        </label>
+        <label class="rail-field">
+          <span>DoD Alert Threshold (%)</span>
+          <input id="modal-threshold" type="number" min="0" max="100" step="0.5" value="10" class="term-input" />
+        </label>
+        <div class="modal-foot">
+          <button type="button" id="btn-cancel-modal" class="btn-term btn-outline">Cancel</button>
+          <button type="submit" id="btn-submit-run" class="btn-term btn-teal">Generate Demo Data</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Hover Tooltip -->
+  <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

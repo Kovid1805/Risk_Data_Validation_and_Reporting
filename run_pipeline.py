@@ -1,8 +1,8 @@
 """Thin Python runner for the Risk Data Validation and Reporting SQL pipeline.
 
-All validation, promotion, reconciliation, and analytical reporting logic lives
-in sql/*.sql. This script orchestrates execution, logs timing/results, and
-exports CSV and formatted Excel deliverables.
+All validation, promotion, quarantine routing, reconciliation, and analytical
+reporting logic lives in sql/*.sql. This script orchestrates execution, logs
+timing/results, and exports CSV and formatted Excel deliverables.
 """
 
 from __future__ import annotations
@@ -23,6 +23,11 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from generate_sample_data import load_sample_data_to_db
+from ingest import DEFAULT_INBOX_DIR, scan_inbox_folder
+from logging_config import configure_json_logging
+from migrations import ensure_migrations_applied
+
+logger = configure_json_logging()
 
 
 SQL_DIR = Path(__file__).resolve().parent / "sql"
@@ -168,7 +173,6 @@ def write_excel_workbook(
             if col_name.lower() in STATUS_COLUMN_NAMES:
                 _apply_conditional_rules(ws, col_idx, max_row)
 
-            # Auto-fit column width based on header and sampled rows
             max_len = len(str(col_name))
             sample_limit = min(max_row, 250)
             for r in range(2, sample_limit + 1):
@@ -185,10 +189,14 @@ def run_pipeline(
     db_path: str,
     as_of_date: str | None = None,
     threshold: float = 10.0,
+    base_currency: str = "USD",
     export_dir: str = "reports",
     rows: int = 100_000,
     clean_data: bool = False,
     skip_load: bool = False,
+    scan_inbox: bool = False,
+    inbox_dir: str | Path = DEFAULT_INBOX_DIR,
+    manifest_path: str | Path | None = None,
     show_benchmark: bool = False,
 ) -> int:
     """Execute the full SQL-first QA & reporting pipeline; return 0 or 1."""
@@ -215,51 +223,59 @@ def run_pipeline(
         # 1. Create schema & configure pipeline parameters
         t0 = time.perf_counter()
         conn.executescript(schema_sql)
+        ensure_migrations_applied(conn)
         effective_ref_date = as_of_date or dt.date.today().isoformat()
         conn.execute(
             """
-            INSERT INTO pipeline_config (config_id, as_of_date, lookback_days, dod_threshold_pct)
-            VALUES (1, ?, 120, ?)
+            INSERT INTO pipeline_config (config_id, as_of_date, lookback_days, dod_threshold_pct, base_currency)
+            VALUES (1, ?, 120, ?, ?)
             ON CONFLICT(config_id) DO UPDATE SET
                 as_of_date        = excluded.as_of_date,
-                dod_threshold_pct = excluded.dod_threshold_pct;
+                dod_threshold_pct = excluded.dod_threshold_pct,
+                base_currency     = excluded.base_currency;
             """,
-            (effective_ref_date, threshold),
+            (effective_ref_date, threshold, base_currency.upper()),
         )
         conn.commit()
         timings["1_schema_setup"] = time.perf_counter() - t0
 
-        # 2. Load sample data into staging (unless --skip-load)
+        # 2. Load data (inbox scan, sample generator, or existing staging)
         t0 = time.perf_counter()
-        if not skip_load:
+        if scan_inbox:
+            scan_inbox_folder(conn, inbox_dir=Path(inbox_dir))
+            conn.executescript(load_queries["reset_fact_and_quarantine"])
+        elif not skip_load:
             end_dt = dt.date.fromisoformat(as_of_date) if as_of_date else None
+            m_path = Path(manifest_path) if manifest_path else (Path(__file__).resolve().parent / "injected_issues.json")
             load_sample_data_to_db(
                 conn,
                 target_rows=rows,
                 end_date=end_dt,
                 inject_issues=not clean_data,
+                manifest_path=m_path,
             )
         else:
-            conn.execute(load_queries["reset_fact_positions"])
-            conn.commit()
+            conn.executescript(load_queries["reset_fact_and_quarantine"])
         timings["2_load_staging"] = time.perf_counter() - t0
 
-        # 3. Run pre-promotion DQ checks (DQ01..DQ09) and log audit results
+        # 3. Run pre-promotion DQ checks (DQ01..DQ09, DQ11) and log audit results
         t0 = time.perf_counter()
         params = {"run_id": run_id, "run_timestamp": run_timestamp}
         conn.execute(dq_queries["DQ_ROLLUP_PRE_PROMOTE"], params)
         conn.commit()
         timings["3_dq_pre_promote"] = time.perf_counter() - t0
 
-        # 4. Promote clean rows from stg_positions -> fact_positions
+        # 4. Promote clean rows -> fact_positions & route rejections -> quarantine_positions
         t0 = time.perf_counter()
-        conn.execute(load_queries["promote_clean_positions"])
-        conn.commit()
+        conn.executescript(load_queries["promote_clean_positions"])
         timings["4_promote_clean_rows"] = time.perf_counter() - t0
 
-        # 5. Run post-promotion reconciliation (DQ10) and log audit result
+        # 5. Run post-promotion reconciliation bridge check (DQ10)
         t0 = time.perf_counter()
         conn.execute(dq_queries["DQ_ROLLUP_POST_PROMOTE"], params)
+        conn.execute(dq_queries["SYNC_EXCEPTIONS_OPEN"], params)
+        conn.execute(dq_queries["SYNC_EXCEPTIONS_HISTORY"], params)
+        conn.execute(dq_queries["INIT_DRAFT_PUBLICATION"], params)
         conn.commit()
         timings["5_dq_post_promote"] = time.perf_counter() - t0
 
@@ -273,6 +289,7 @@ def run_pipeline(
         t0 = time.perf_counter()
         df_summary = query_to_dataframe(conn, report_queries["rpt_summary"], params)
         df_dq = query_to_dataframe(conn, report_queries["rpt_dq_results"], params)
+        df_bridge = query_to_dataframe(conn, report_queries["rpt_reconciliation_bridge"])
         df_exp_prod = query_to_dataframe(conn, report_queries["rpt_exposure_by_product"])
         df_dod = query_to_dataframe(conn, report_queries["rpt_dod_change"])
         df_movers = query_to_dataframe(conn, report_queries["rpt_top_movers"])
@@ -291,6 +308,7 @@ def run_pipeline(
         csv_exports: list[tuple[str, pd.DataFrame]] = [
             ("summary.csv", df_summary),
             ("dq_results.csv", df_dq),
+            ("reconciliation_bridge.csv", df_bridge),
             ("exposure_by_product_day.csv", df_exp_prod),
             ("dod_change.csv", df_dod),
             ("top_movers.csv", df_movers),
@@ -306,6 +324,7 @@ def run_pipeline(
         excel_sheets: list[tuple[str, pd.DataFrame]] = [
             ("Summary", df_summary),
             ("DQ_Results", df_dq),
+            ("Reconciliation_Bridge", df_bridge),
             ("Exposure_By_Product", df_exp_prod),
             ("DoD_Change", df_dod),
             ("Limit_Utilization", df_limits),
@@ -318,7 +337,6 @@ def run_pipeline(
         write_excel_workbook(excel_sheets, xlsx_path)
         timings["8_export_reports"] = time.perf_counter() - t0
 
-        # Optional query plans for benchmark inspection
         explain_outputs: dict[str, list[tuple]] = {}
         if show_benchmark:
             for key in ("explain_heavy_query_1", "explain_heavy_query_2"):
@@ -329,7 +347,6 @@ def run_pipeline(
 
     total_elapsed = time.perf_counter() - t_start
 
-    # Console summary output
     summary_row = df_summary.iloc[0]
     print("=" * 78)
     print("RISK DATA VALIDATION AND REPORTING PIPELINE")
@@ -337,10 +354,13 @@ def run_pipeline(
     print(f"Run ID               : {run_id}")
     print(f"Run Timestamp (UTC)  : {run_timestamp}")
     print(f"Database             : {db_path}")
+    print(f"Publish Status       : {summary_row['publish_status']} (config v{int(summary_row['config_version'])})")
+    print(f"Base Currency        : {summary_row['base_currency']}")
     print(f"Latest As-Of Date    : {summary_row['latest_as_of_date']}")
     print(f"Staging Rows         : {int(summary_row['staging_row_count']):,}")
     print(f"Promoted Fact Rows   : {int(summary_row['promoted_row_count']):,}")
-    print(f"Latest Date Exposure : {float(summary_row['latest_total_exposure']):,.2f}")
+    print(f"Quarantined Rows     : {int(summary_row['quarantined_row_count']):,}")
+    print(f"Latest Base Exposure : {float(summary_row['latest_total_exposure']):,.2f} {summary_row['base_currency']}")
     print("-" * 78)
     print(
         f"DQ Summary           : PASS={int(summary_row['dq_pass_count'])} | "
@@ -387,6 +407,14 @@ def run_pipeline(
     print("=" * 78)
 
     critical_failures = int(summary_row["critical_fail_count"])
+    logger.info(
+        "pipeline_completed",
+        extra={
+            "run_id": run_id,
+            "duration_ms": round(total_elapsed * 1000, 2),
+            "status_code": 1 if critical_failures > 0 else 0,
+        },
+    )
     return 1 if critical_failures > 0 else 0
 
 
@@ -405,6 +433,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=10.0,
         help="DoD percentage move threshold for alerts (default: 10.0).",
+    )
+    parser.add_argument(
+        "--base-currency",
+        default="USD",
+        help="Reporting base currency ISO code (default: USD).",
     )
     parser.add_argument(
         "--export-dir",
@@ -428,6 +461,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip sample data generation and validate existing stg_positions.",
     )
     parser.add_argument(
+        "--scan-inbox",
+        action="store_true",
+        help="Ingest files from inbox/ before running DQ validation and reporting.",
+    )
+    parser.add_argument(
         "--benchmark",
         action="store_true",
         help="Print stage-level timings and EXPLAIN QUERY PLAN diagnostics.",
@@ -441,10 +479,12 @@ def main() -> None:
         db_path=args.db,
         as_of_date=args.as_of_date,
         threshold=args.threshold,
+        base_currency=args.base_currency,
         export_dir=args.export_dir,
         rows=args.rows,
         clean_data=args.clean,
         skip_load=args.skip_load,
+        scan_inbox=args.scan_inbox,
         show_benchmark=args.benchmark,
     )
     sys.exit(exit_code)

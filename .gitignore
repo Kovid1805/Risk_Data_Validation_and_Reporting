@@ -4,3 +4,21 @@ __pycache__/
 .env
 .venv/
 venv/
+*.db
+*.db-wal
+*.db-shm
+site/
+inbox/processed/
+inbox/rejected/
+
+# generated output
+reports/
+reports_clean/
+benchmark_*/
+inbox/*
+!inbox/.gitkeep
+injected_issues.json
+*.db
+*.db-wal
+*.db-shm
+.env

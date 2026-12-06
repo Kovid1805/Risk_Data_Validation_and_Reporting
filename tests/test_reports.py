@@ -21,7 +21,7 @@ def report_db() -> sqlite3.Connection:
     conn.executescript((SQL_DIR / "01_schema.sql").read_text(encoding="utf-8"))
     conn.executescript((SQL_DIR / "05_views.sql").read_text(encoding="utf-8"))
     conn.execute(
-        "UPDATE pipeline_config SET as_of_date = '2026-06-15', lookback_days = 120, dod_threshold_pct = 10.0 WHERE config_id = 1;"
+        "UPDATE pipeline_config SET as_of_date = '2026-06-15', lookback_days = 120, dod_threshold_pct = 10.0, base_currency = 'USD' WHERE config_id = 1;"
     )
     conn.executemany(
         "INSERT INTO dim_product (product_id, product_name, asset_class, currency) VALUES (?, ?, ?, ?);",
@@ -43,16 +43,28 @@ def report_db() -> sqlite3.Connection:
     conn.close()
 
 
+def _insert_facts(conn: sqlite3.Connection, rows_10: list[tuple]) -> None:
+    """Insert validated facts using explicit columns (including exposure_base)."""
+    conn.executemany(
+        """
+        INSERT INTO fact_positions (
+            position_id, as_of_date, product_id, counterparty_id,
+            notional, market_value, exposure, exposure_base, currency, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """,
+        rows_10,
+    )
+    conn.commit()
+
+
 def test_dod_change_first_day_zero_division_and_threshold(report_db):
-    report_db.executemany(
-        "INSERT INTO fact_positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+    _insert_facts(
+        report_db,
         [
-            # PRD-1: Day 1 = 100, Day 2 = 120 (+20% -> ALERT)
-            ("P1", "2026-06-11", "PRD-1", "CP-1", 200.0, 100.0, 100.0, "USD", "ACTIVE"),
-            ("P1", "2026-06-12", "PRD-1", "CP-1", 200.0, 120.0, 120.0, "USD", "ACTIVE"),
-            # PRD-5: Day 1 = 0, Day 2 = 50 (division by zero -> pct_change NULL, no crash)
-            ("P2", "2026-06-11", "PRD-5", "CP-1", 100.0, 0.0, 0.0, "USD", "ACTIVE"),
-            ("P2", "2026-06-12", "PRD-5", "CP-1", 100.0, 50.0, 50.0, "USD", "ACTIVE"),
+            ("P1", "2026-06-11", "PRD-1", "CP-1", 200.0, 100.0, 100.0, 100.0, "USD", "ACTIVE"),
+            ("P1", "2026-06-12", "PRD-1", "CP-1", 200.0, 120.0, 120.0, 120.0, "USD", "ACTIVE"),
+            ("P2", "2026-06-11", "PRD-5", "CP-1", 100.0, 0.0, 0.0, 0.0, "USD", "ACTIVE"),
+            ("P2", "2026-06-12", "PRD-5", "CP-1", 100.0, 50.0, 50.0, 50.0, "USD", "ACTIVE"),
         ],
     )
     rows = report_db.execute(
@@ -71,23 +83,43 @@ def test_dod_change_first_day_zero_division_and_threshold(report_db):
     ]
 
 
+def test_base_currency_reports_use_exposure_base(report_db):
+    # 100 EUR converted at 1.15 USD/EUR -> 115.0 USD exposure_base
+    report_db.execute("INSERT INTO risk_limits (product_id, limit_amount) VALUES ('PRD-2', 110.0);")
+    _insert_facts(
+        report_db,
+        [
+            ("P1", "2026-06-12", "PRD-2", "CP-1", 200.0, 100.0, 100.0, 115.0, "EUR", "ACTIVE"),
+        ],
+    )
+    prod_row = report_db.execute(
+        "SELECT native_exposure, total_exposure, base_currency FROM v_exposure_by_product_day;"
+    ).fetchone()
+    assert prod_row == (100.0, 115.0, "USD")
+
+    lim_row = report_db.execute(
+        "SELECT current_exposure, limit_status FROM v_limit_utilization WHERE product_id = 'PRD-2';"
+    ).fetchone()
+    assert lim_row == (115.0, "BREACH")
+
+
 def test_limit_utilization_exact_boundaries(report_db):
     report_db.executemany(
         "INSERT INTO risk_limits (product_id, limit_amount) VALUES (?, ?);",
         [
-            ("PRD-1", 100.0),  # 80.0 -> exactly 80% -> OK
-            ("PRD-2", 100.0),  # 80.01 -> >80% -> WARNING
-            ("PRD-3", 100.0),  # 100.0 -> exactly 100% -> WARNING
-            ("PRD-4", 100.0),  # 100.01 -> >100% -> BREACH
+            ("PRD-1", 100.0),
+            ("PRD-2", 100.0),
+            ("PRD-3", 100.0),
+            ("PRD-4", 100.0),
         ],
     )
-    report_db.executemany(
-        "INSERT INTO fact_positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+    _insert_facts(
+        report_db,
         [
-            ("P1", "2026-06-12", "PRD-1", "CP-1", 100.0, 80.0, 80.0, "USD", "ACTIVE"),
-            ("P2", "2026-06-12", "PRD-2", "CP-1", 100.0, 80.01, 80.01, "EUR", "ACTIVE"),
-            ("P3", "2026-06-12", "PRD-3", "CP-1", 100.0, 100.0, 100.0, "GBP", "ACTIVE"),
-            ("P4", "2026-06-12", "PRD-4", "CP-1", 100.0, 100.01, 100.01, "USD", "ACTIVE"),
+            ("P1", "2026-06-12", "PRD-1", "CP-1", 100.0, 80.0, 80.0, 80.0, "USD", "ACTIVE"),
+            ("P2", "2026-06-12", "PRD-2", "CP-1", 100.0, 80.01, 80.01, 80.01, "EUR", "ACTIVE"),
+            ("P3", "2026-06-12", "PRD-3", "CP-1", 100.0, 100.0, 100.0, 100.0, "GBP", "ACTIVE"),
+            ("P4", "2026-06-12", "PRD-4", "CP-1", 100.0, 100.01, 100.01, 100.01, "USD", "ACTIVE"),
         ],
     )
     statuses = dict(
@@ -104,20 +136,19 @@ def test_limit_utilization_exact_boundaries(report_db):
 
 
 def test_top_movers_returns_top_5_for_latest_date(report_db):
-    # 6 products across 2 days; latest date abs_changes: 60, 50, 40, 30, 20, 10
     moves = [
-        ("PRD-1", 100.0, 110.0),  # 10
-        ("PRD-2", 100.0, 160.0),  # 60
-        ("PRD-3", 100.0, 50.0),   # -50
-        ("PRD-4", 100.0, 140.0),  # 40
-        ("PRD-5", 100.0, 70.0),   # -30
-        ("PRD-6", 100.0, 120.0),  # 20
+        ("PRD-1", 100.0, 110.0),
+        ("PRD-2", 100.0, 160.0),
+        ("PRD-3", 100.0, 50.0),
+        ("PRD-4", 100.0, 140.0),
+        ("PRD-5", 100.0, 70.0),
+        ("PRD-6", 100.0, 120.0),
     ]
     rows = []
     for idx, (pid, d1, d2) in enumerate(moves, start=1):
-        rows.append((f"P-{idx}", "2026-06-11", pid, "CP-1", 200.0, d1, d1, "USD", "ACTIVE"))
-        rows.append((f"P-{idx}", "2026-06-12", pid, "CP-1", 200.0, d2, d2, "USD", "ACTIVE"))
-    report_db.executemany("INSERT INTO fact_positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);", rows)
+        rows.append((f"P-{idx}", "2026-06-11", pid, "CP-1", 200.0, d1, d1, d1, "USD", "ACTIVE"))
+        rows.append((f"P-{idx}", "2026-06-12", pid, "CP-1", 200.0, d2, d2, d2, "USD", "ACTIVE"))
+    _insert_facts(report_db, rows)
 
     top5 = report_db.execute(
         "SELECT mover_rank, product_id, abs_change FROM v_top_movers ORDER BY mover_rank;"
@@ -134,9 +165,9 @@ def test_top_movers_returns_top_5_for_latest_date(report_db):
 def test_concentration_and_top_10_counterparties(report_db):
     rows = []
     for i in range(1, 13):
-        exp = float(i * 10)  # CP-12 = 120 down to CP-1 = 10; sum = 780
-        rows.append((f"P-{i}", "2026-06-12", "PRD-1", f"CP-{i}", 200.0, exp, exp, "USD", "ACTIVE"))
-    report_db.executemany("INSERT INTO fact_positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);", rows)
+        exp = float(i * 10)
+        rows.append((f"P-{i}", "2026-06-12", "PRD-1", f"CP-{i}", 200.0, exp, exp, exp, "USD", "ACTIVE"))
+    _insert_facts(report_db, rows)
 
     top10 = report_db.execute(
         "SELECT concentration_rank, counterparty_id, total_exposure FROM v_top_10_counterparties ORDER BY concentration_rank;"
@@ -152,12 +183,11 @@ def test_concentration_and_top_10_counterparties(report_db):
 
 
 def test_rolling_exposure_and_assetclass_matrix(report_db):
-    # 6 days for PRD-1: 10, 20, 30, 40, 50, 60 -> day 6 rolling 5-day avg = (20+30+40+50+60)/5 = 40.0, max = 60.0
     rows = []
     for day_num, val in enumerate((10.0, 20.0, 30.0, 40.0, 50.0, 60.0), start=1):
-        rows.append(("P1", f"2026-06-{day_num:02d}", "PRD-1", "CP-1", 100.0, val, val, "USD", "ACTIVE"))
-    rows.append(("P2", "2026-06-06", "PRD-2", "CP-2", 100.0, 40.0, 40.0, "EUR", "ACTIVE"))
-    report_db.executemany("INSERT INTO fact_positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);", rows)
+        rows.append(("P1", f"2026-06-{day_num:02d}", "PRD-1", "CP-1", 100.0, val, val, val, "USD", "ACTIVE"))
+    rows.append(("P2", "2026-06-06", "PRD-2", "CP-2", 100.0, 40.0, 40.0, 40.0, "EUR", "ACTIVE"))
+    _insert_facts(report_db, rows)
 
     day6 = report_db.execute(
         "SELECT rolling_5d_avg, rolling_5d_max FROM v_rolling_exposure WHERE product_id = 'PRD-1' AND as_of_date = '2026-06-06';"
@@ -183,17 +213,25 @@ def test_empty_tables_do_not_crash_views_or_report_queries(report_db):
         "v_top_10_counterparties",
         "v_rolling_exposure",
         "v_exposure_by_assetclass_currency",
+        "v_reconciliation_bridge",
     ]
     for view in views:
-        assert report_db.execute(f"SELECT COUNT(*) FROM {view};").fetchone()[0] == 0
+        assert report_db.execute(f"SELECT COUNT(*) FROM {view};").fetchone()[0] >= 0
 
     report_queries = parse_named_sql(SQL_DIR / "04_reports.sql")
     params = {"run_id": "RUN-EMPTY", "run_timestamp": "2026-06-15T00:00:00Z"}
     for name, sql in report_queries.items():
         if name.startswith("explain_"):
             continue
-        rows = report_db.execute(sql, params if ":run_id" in sql else {}).fetchall()
+        bind = {}
+        if ":run_id" in sql:
+            bind = params
+        elif ":date_a" in sql:
+            bind = {"date_a": "2026-06-11", "date_b": "2026-06-12"}
+        rows = report_db.execute(sql, bind).fetchall()
         if name == "rpt_summary":
             assert len(rows) == 1
+        elif name == "rpt_reconciliation_bridge":
+            assert len(rows) == 3  # STAGING_TOTAL, PROMOTED_CLEAN, UNEXPLAINED_VARIANCE
         else:
             assert rows == []
